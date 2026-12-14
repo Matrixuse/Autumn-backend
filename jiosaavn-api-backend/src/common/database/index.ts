@@ -27,8 +27,11 @@ export const getDatabase = (): Promise<Db> => {
       await Promise.all([
         database.collection('users').createIndex({ email: 1 }, { unique: true }),
         database.collection('users').createIndex({ username: 1 }, { unique: true }),
+        database.collection('users').createIndex({ phoneNumber: 1 }, { unique: true, sparse: true }),
         database.collection('sessions').createIndex({ tokenHash: 1 }, { unique: true }),
         database.collection('sessions').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+        database.collection('otps').createIndex({ mobile: 1 }, { unique: true }),
+        database.collection('otps').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
         database.collection('connect_devices').createIndex({ userId: 1, deviceId: 1 }, { unique: true }),
         database.collection('connect_sessions').createIndex({ userId: 1 }, { unique: true }),
         database.collection('connect_handoffs').createIndex({ userId: 1, expiresAt: 1 })

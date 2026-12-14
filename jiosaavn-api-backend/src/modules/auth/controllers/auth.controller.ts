@@ -35,6 +35,9 @@ const registerSchema = credentialsSchema.extend({
   username: z.string().trim().min(3).max(32).regex(/^\w+$/)
 })
 
+const sendOtpSchema = z.object({ mobile: z.string().trim().min(8).max(18) })
+const verifyOtpSchema = z.object({ mobile: z.string().trim().min(8).max(18), otp: z.string().trim().length(6) })
+
 const googleSchema = z.object({ idToken: z.string().min(1) })
 const profileUpdateSchema = z
   .object({
@@ -51,6 +54,60 @@ export class AuthController implements Routes {
   private readonly authService = new AuthService()
 
   public initRoutes() {
+    this.controller.openapi(
+      createRoute({
+        method: 'post',
+        path: '/auth/mobile/send-otp',
+        tags: ['Authentication'],
+        summary: 'Send SMS OTP to mobile number',
+        request: { body: { content: { 'application/json': { schema: sendOtpSchema } } } },
+        responses: {
+          200: {
+            description: 'OTP sent successfully',
+            content: {
+              'application/json': {
+                schema: z.object({
+                  success: z.literal(true),
+                  message: z.string(),
+                  data: z.object({ mobile: z.string() })
+                })
+              }
+            }
+          },
+          400: { description: 'Invalid mobile number', content: { 'application/json': { schema: errorResponse } } },
+          429: { description: 'OTP resend cooldown or attempt limit', content: { 'application/json': { schema: errorResponse } } },
+          500: { description: 'Failed to send OTP', content: { 'application/json': { schema: errorResponse } } }
+        }
+      }),
+      async (ctx) => {
+        const body = ctx.req.valid('json')
+        const result = await this.authService.sendOtp(body.mobile)
+        return ctx.json({ success: true as const, message: result.message, data: { mobile: result.mobile } }, 200)
+      }
+    )
+
+    this.controller.openapi(
+      createRoute({
+        method: 'post',
+        path: '/auth/mobile/verify-otp',
+        tags: ['Authentication'],
+        summary: 'Verify mobile OTP and log in',
+        request: { body: { content: { 'application/json': { schema: verifyOtpSchema } } } },
+        responses: {
+          200: { description: 'User authenticated via mobile OTP', content: { 'application/json': { schema: successResponse } } },
+          400: { description: 'Invalid or expired OTP', content: { 'application/json': { schema: errorResponse } } },
+          500: { description: 'OTP verification failed', content: { 'application/json': { schema: errorResponse } } }
+        }
+      }),
+      async (ctx) => {
+        const body = ctx.req.valid('json')
+        const session = await this.authService.verifyOtp(body.mobile, body.otp)
+        setCookie(ctx, SESSION_COOKIE, session.token, getSessionCookieOptions(ctx.req.url))
+        ctx.header('X-Session-Token', session.token)
+        return ctx.json({ success: true as const, data: session.user, token: session.token }, 200)
+      }
+    )
+
     this.controller.openapi(
       createRoute({
         method: 'post',
@@ -76,7 +133,7 @@ export class AuthController implements Routes {
         const session = await this.authService.loginWithGoogle(body.idToken)
         setCookie(ctx, SESSION_COOKIE, session.token, getSessionCookieOptions(ctx.req.url))
         ctx.header('X-Session-Token', session.token)
-        return ctx.json({ success: true as const, data: session.user }, 200)
+        return ctx.json({ success: true as const, data: session.user, token: session.token }, 200)
       }
     )
 
@@ -102,7 +159,7 @@ export class AuthController implements Routes {
         const session = await this.authService.register(body.username, body.email, body.password)
         setCookie(ctx, SESSION_COOKIE, session.token, getSessionCookieOptions(ctx.req.url))
         ctx.header('X-Session-Token', session.token)
-        return ctx.json({ success: true as const, data: session.user }, 201)
+        return ctx.json({ success: true as const, data: session.user, token: session.token }, 201)
       }
     )
 
@@ -125,7 +182,7 @@ export class AuthController implements Routes {
         const session = await this.authService.login(body.email, body.password)
         setCookie(ctx, SESSION_COOKIE, session.token, getSessionCookieOptions(ctx.req.url))
         ctx.header('X-Session-Token', session.token)
-        return ctx.json({ success: true as const, data: session.user }, 200)
+        return ctx.json({ success: true as const, data: session.user, token: session.token }, 200)
       }
     )
 

@@ -30,7 +30,7 @@ const isAllowedDeploymentOrigin = (origin: string) => {
     const isLocalDevelopmentOrigin = /^(?:localhost|127\.0\.0\.1)$/.test(hostname)
     if (isLocalDevelopmentOrigin) return true
 
-    const allowedHostnames = ['onrender.com', 'vercel.app', 'netlify.app']
+    const allowedHostnames = ['onrender.com', 'vercel.app', 'netlify.app', 'getvoroa.com']
     return allowedHostnames.some((suffix) => hostname === `autumn-its-listening.${suffix}` || hostname.endsWith(`.${suffix}`))
   } catch {
     return false
@@ -79,7 +79,7 @@ export class App {
         origin: getAllowedOrigin,
         credentials: true,
         allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-        allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+        allowHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Session-Token'],
         exposeHeaders: ['X-Session-Token']
       })
     )
@@ -134,8 +134,9 @@ export class App {
 
   private initializeErrorHandler() {
     this.app.onError((err, ctx) => {
-      const error = err as HTTPException
-      const response = ctx.json({ success: false, message: error.message }, error.status || 500)
+      const error = err as HTTPException & { status?: number }
+      const status = error.status && error.status >= 400 && error.status <= 599 ? error.status : 500
+      const response = ctx.json({ success: false, message: error.message }, status)
       const origin = getAllowedOrigin(ctx.req.header('origin'))
 
       if (origin) {
