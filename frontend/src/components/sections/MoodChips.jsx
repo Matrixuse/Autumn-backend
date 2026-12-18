@@ -15,7 +15,7 @@ export default function MoodChips() {
     const activeMood = normalizeMood(location.pathname.startsWith('/mood/') ? decodeURIComponent(location.pathname.split('/mood/')[1] || '') : '')
 
     return (
-        <div className="scrollbar-none sticky top-0 z-30 -mx-2 flex gap-3 overflow-x-auto bg-transparent px-2 py-2 backdrop-blur-md">
+        <div className="scrollbar-none sticky top-0 z-30 -mx-2 flex gap-3 overflow-x-auto bg-transparent px-2 py-2">
             {moods.map((mood) => (
                 <button
                     key={mood}
