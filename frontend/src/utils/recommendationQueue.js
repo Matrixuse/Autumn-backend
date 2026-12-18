@@ -66,6 +66,17 @@ export const shuffleRecommendationList = (items = [], { rng = Math.random, seed 
   return list
 }
 
+export const createLikedSongQueue = (sourceSong, likedSongs = [], options = {}) => {
+  if (!sourceSong?.id) return []
+  const sourceId = String(sourceSong.id)
+  const otherLikedSongs = (Array.isArray(likedSongs) ? likedSongs : []).filter((song) => (
+    song?.id
+    && String(song.id) !== sourceId
+    && (song.audio || song.downloadUrl)
+  ))
+  return [sourceSong, ...shuffleRecommendationList(otherLikedSongs, options)]
+}
+
 const shouldRetainSongLanguage = (sourceSong = {}, candidateSong = {}) => {
   const sourceLanguage = getSongLanguage(sourceSong)
   const candidateLanguage = getSongLanguage(candidateSong)

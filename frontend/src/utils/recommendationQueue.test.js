@@ -11,6 +11,7 @@ import {
   scoreRecommendationCandidate,
   shouldRefillRecommendations,
   diversifyRecommendationCandidates,
+  createLikedSongQueue,
   buildUpNextQueue,
   shuffleRecommendationList,
   validateGeneratedQueue
@@ -267,4 +268,15 @@ test('two-pass shuffle preserves identities and count while permuting order dete
   assert.equal(new Set(final.map((song) => song.id)).size, base.length)
   assert.deepEqual(new Set(final.map((song) => song.id)), new Set(base.map((song) => song.id)))
   assert.ok(validateGeneratedQueue(final, { sourceSong: base[0], targetLength: 12 }).isValid)
+})
+
+test('liked-song queue keeps the selected track first and shuffles other playable liked songs', () => {
+  const selected = track('selected')
+  const liked = [selected, track('liked-a'), track('liked-b'), { id: 'unplayable' }]
+
+  const queue = createLikedSongQueue(selected, liked, { rng: () => 0 })
+
+  assert.equal(queue[0].id, selected.id)
+  assert.deepEqual(new Set(queue.slice(1).map((song) => song.id)), new Set(['liked-a', 'liked-b']))
+  assert.ok(queue.slice(1).every((song) => liked.some((likedSong) => likedSong.id === song.id)))
 })

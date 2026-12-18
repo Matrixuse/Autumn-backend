@@ -9,7 +9,6 @@ import MixForYou from '../components/sections/MixForYou'
 import { getMoodQuickPicksSongs } from '../api/songs'
 import { searchPlaylists } from '../api/playlists'
 import { getBestImageUrl } from '../utils/mediaQuality'
-import Loader from '../components/common/Loader'
 
 const moodMap = {
   Relax: 'relaxing',
@@ -21,6 +20,38 @@ const moodMap = {
   Focus: 'focus',
   'Work out': 'workout',
   Sleep: 'sleep'
+}
+
+const moodBackgroundMap = {
+  relax: '/mood_relax.jpg',
+  romance: '/mood_romance.jpg',
+  happy: '/mood_feelgood.webp',
+  feelgood: '/mood_feelgood.webp',
+  feel_good: '/mood_feelgood.webp',
+  party: '/mood_party.jpg',
+  energise: '/mood_energise.jpg',
+  energize: '/mood_energise.jpg',
+  sad: '/mood_sad.jpg',
+  focus: '/mood_focus.jpg',
+  workout: '/mood_workout.jpg',
+  work_out: '/mood_workout.jpg',
+  sleep: '/mood_sleep.jpg',
+}
+
+export const getMoodBackground = (moodName = '') => {
+  const raw = String(moodName).trim().toLowerCase()
+  const normalized = raw
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+
+  if (normalized === 'feel_good' || normalized === 'feelgood') return moodBackgroundMap[normalized]
+  if (normalized === 'work_out' || normalized === 'workout') return moodBackgroundMap[normalized]
+  if (normalized === 'romantic') return moodBackgroundMap.romance
+  if (normalized === 'energetic') return moodBackgroundMap.energise
+  if (normalized === 'happy') return moodBackgroundMap.happy
+
+  return moodBackgroundMap[normalized] || null
 }
 
 const normalizeArtist = (artist = {}) => ({
@@ -87,6 +118,18 @@ export default function MoodChipsPage() {
   const [playlists, setPlaylists] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const nextBackground = getMoodBackground(decodedMood)
+  const [activeBackground, setActiveBackground] = useState(nextBackground)
+  const [previousBackground, setPreviousBackground] = useState(null)
+
+  useEffect(() => {
+    if (nextBackground === activeBackground) return undefined
+
+    setPreviousBackground(activeBackground)
+    setActiveBackground(nextBackground)
+    const timer = window.setTimeout(() => setPreviousBackground(null), 320)
+    return () => window.clearTimeout(timer)
+  }, [nextBackground, activeBackground])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -123,17 +166,54 @@ export default function MoodChipsPage() {
     return () => controller.abort()
   }, [moodQuery])
 
-  if (loading) {
-    return (
-      <div className="grid min-h-[50vh] place-items-center p-8 text-white">
-        <Loader label={`Loading ${decodedMood || 'mood'}`} />
-      </div>
-    )
-  }
-
   return (
-    <div className="space-y-8">
-      <MoodChips />
+    <div className="relative isolate min-h-screen space-y-8">
+      <style>{`
+        @keyframes mood-background-enter {
+          from { opacity: 0; }
+          to { opacity: 1; }
+        }
+        .mood-background-enter {
+          animation: mood-background-enter 300ms ease-out both;
+        }
+      `}</style>
+
+      <div className="pointer-events-none absolute -left-4 -right-4 top-0 z-0 h-[450px] overflow-hidden sm:-left-4 sm:-right-4 lg:-left-20 lg:-right-20">
+        <div className="absolute inset-0 bg-black" />
+        {previousBackground && (
+          <img
+            key={`previous-${previousBackground}`}
+            src={previousBackground}
+            alt=""
+            aria-hidden="true"
+            draggable="false"
+            className="absolute inset-0 h-full w-full object-cover object-center"
+          />
+        )}
+        {activeBackground && (
+          <img
+            key={`active-${activeBackground}`}
+            src={activeBackground}
+            alt=""
+            aria-hidden="true"
+            draggable="false"
+            className="absolute inset-0 h-full w-full object-cover object-center mood-background-enter"
+          />
+        )}
+        {activeBackground && <div className="absolute inset-0 bg-black/20" />}
+        {activeBackground && (
+          <div
+            className="absolute inset-0"
+            style={{
+              background: 'linear-gradient(to bottom, rgba(0,0,0,.05) 0%, rgba(0,0,0,.10) 25%, rgba(0,0,0,.25) 45%, rgba(0,0,0,.55) 65%, rgba(0,0,0,.88) 85%, #000 100%)',
+            }}
+          />
+        )}
+      </div>
+
+      <div className="relative z-10">
+        <MoodChips />
+      </div>
 
       {loading ? (
         <p className="text-sm text-white/60">Finding {decodedMood.toLowerCase()} quick picks...</p>

@@ -7,6 +7,7 @@ import SongActionsMenu from '../components/common/SongActionsMenu'
 import NowPlayingOverlay from '../components/common/NowPlayingOverlay'
 import SongSortMenu from '../components/common/SongSortMenu'
 import { sortSongs } from '../utils/sortSongs'
+import { createLikedSongQueue } from '../utils/recommendationQueue'
 
 function LikedSongCover({ song, active }) {
   const [imageFailed, setImageFailed] = useState(false)
@@ -64,13 +65,16 @@ export default function LikedSongPage() {
   }, [filteredSongs, sortMode])
 
   const playAll = () => {
-    if (sortedSongs.length) playTrack(sortedSongs[0], sortedSongs)
+    if (sortedSongs.length) {
+      const selectedSong = sortedSongs[0]
+      playTrack(selectedSong, sortedSongs, createLikedSongQueue(selectedSong, likedSongs))
+    }
   }
 
   const shuffleAll = () => {
-    if (!sortedSongs.length) return
-    const shuffled = [...sortedSongs].sort(() => Math.random() - 0.5)
-    playTrack(shuffled[0], shuffled)
+    if (!likedSongs.length) return
+    const shuffledQueue = createLikedSongQueue(likedSongs[Math.floor(Math.random() * likedSongs.length)], likedSongs)
+    playTrack(shuffledQueue[0], shuffledQueue, shuffledQueue)
   }
 
   return (
@@ -132,7 +136,7 @@ export default function LikedSongPage() {
                 return (
                   <article key={song.id} className={`flex items-center gap-3 border-b border-white/6  px-2 md:px-4 py-2 md:py-2.5 last:border-b-0 ${active ? 'bg-[#c88d3b]/10' : 'hover:bg-white/4'}`}>
                       <span className="w-6 hidden sm:block text-center text-xs text-white/35">{index + 1}</span>
-                        <button type="button" onClick={() => playTrack(song, sortedSongs)} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                        <button type="button" onClick={() => playTrack(song, sortedSongs, createLikedSongQueue(song, likedSongs))} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                           <LikedSongCover song={song} active={active} />
                           <span className="min-w-0">
                             <span className="block truncate text-sm font-semibold">

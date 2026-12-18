@@ -17,6 +17,7 @@ export default function AppLayout() {
     const isNowPlayingRoute = location.pathname.startsWith('/now-playing')
     const isLikedSongsRoute = location.pathname.startsWith('/liked-songs')
     const isFooterInfoRoute = location.pathname.startsWith('/info/')
+    const isMoodPageRoute = location.pathname.startsWith('/mood/')
     const isPublicInfoRoute = location.pathname.startsWith('/info/') || location.pathname === '/feedback'
     const locked = !loading && !isAuthenticated && !isKeepListeningRoute && !isPublicInfoRoute
 
@@ -28,7 +29,7 @@ export default function AppLayout() {
             </>}
             <div className="relative z-10 w-full">
             <Sidebar locked={locked} />
-            <main className={`${isLikedSongsRoute ? 'min-h-screen md:h-dvh md:min-h-0 md:overflow-hidden' : 'min-h-screen'} lg:pl-60 ${isHomePage ? 'bg-gradient-to-b from-[#1628069b] via-[#0c0c14] to-[#0d0a27]' : isLikedSongsRoute ? 'bg-gradient-to-b from-[#0b0b0b] via-[#0c0c14] to-[#000000]' : 'bg-gradient-to-b from-[#0811289b] via-[#0c0c14] to-[#000000]'} text-white`}>
+            <main className={`${isLikedSongsRoute ? 'min-h-screen md:h-dvh md:min-h-0 md:overflow-hidden' : 'min-h-screen'} lg:pl-60 ${isMoodPageRoute ? 'bg-black' : isHomePage ? 'bg-gradient-to-b from-[#1628069b] via-[#0c0c14] to-[#0d0a27]' : isLikedSongsRoute ? 'bg-gradient-to-b from-[#0b0b0b] via-[#0c0c14] to-[#000000]' : 'bg-gradient-to-b from-[#0811289b] via-[#0c0c14] to-[#000000]'} text-white`}>
                 <div className={isNowPlayingRoute ? 'hidden lg:block' : isFooterInfoRoute ? 'hidden md:block' : ''}><Topbar locked={locked} onSearchStateChange={setSearchState} /></div>
                 <div className={`relative mx-auto min-h-100vh w-full ${isNowPlayingRoute ? 'px-0 pb-0 pt-0 lg:px-20 lg:pb-24 lg:pt-9' : isHomePage ? 'px-4 pb-44 pt-1 sm:px-4 sm:pb-24 sm:pt-7 lg:px-20 lg:pb-24 lg:pt-9' : isLikedSongsRoute ? 'px-4 pb-44 pt-5 sm:px-4 sm:pb-24 sm:pt-7 lg:px-20 lg:pb-24 lg:pt-9' : 'px-4 pb-44 pt-5 sm:px-4 sm:pb-24 sm:pt-7 lg:px-20 lg:pb-24 lg:pt-9'}`}>
                     <Outlet context={{ searchState }} />
