@@ -143,9 +143,16 @@ export class ConnectController implements Routes {
       const userId = new ObjectId(user.id)
       const [devices, session] = await Promise.all([
         database.collection<Device>('connect_devices').find({ userId, revokedAt: { $exists: false } }).sort({ lastSeenAt: -1 }).toArray(),
-        database.collection<{ ownerDeviceId: string }>('connect_sessions').findOne({ userId })
+        database.collection<{ ownerDeviceId: string; sessionId: string; revision: number; snapshot: Snapshot }>('connect_sessions').findOne({ userId })
       ])
-      return ctx.json({ success: true, data: { devices: devices.map((device) => presentDevice(device, currentDeviceId, session?.ownerDeviceId)), refreshedAt: new Date().toISOString() } })
+      return ctx.json({
+        success: true,
+        data: {
+          devices: devices.map((device) => presentDevice(device, currentDeviceId, session?.ownerDeviceId)),
+          session: session ? { ownerDeviceId: session.ownerDeviceId, sessionId: session.sessionId, revision: session.revision, snapshot: session.snapshot } : null,
+          refreshedAt: new Date().toISOString()
+        }
+      })
     })
 
     this.controller.post('/connect/devices/heartbeat', async (ctx) => {
