@@ -34,8 +34,8 @@ const snapshotModel = z.object({
   track: trackModel.nullable(),
   positionMs: z.number().int().min(0).max(86_400_000),
   isPlaying: z.boolean(),
-  queue: z.array(trackModel).max(100),
-  currentIndex: z.number().int().min(-1).max(99),
+  queue: z.array(trackModel).max(500),
+  currentIndex: z.number().int().min(-1).max(500),
   shuffle: z.boolean(),
   repeat: z.union([z.boolean(), z.string()]),
   autoplay: z.boolean()
@@ -216,20 +216,26 @@ export class ConnectController implements Routes {
     this.controller.put('/connect/session', async (ctx) => {
       const token = getRequestSessionToken(ctx)
       const user = await this.authService.getUserBySession(token)
-      const input = z.object({ deviceId: deviceIdModel, snapshot: snapshotModel }).safeParse(await ctx.req.json().catch(() => null))
+      const input = z.object({ deviceId: deviceIdModel, snapshot: snapshotModel, claim: z.boolean().optional() }).safeParse(await ctx.req.json().catch(() => null))
       if (!input.success) return ctx.json({ success: false, message: 'Invalid playback snapshot' }, 400)
       const database = await getDatabase()
       const userId = new ObjectId(user.id)
       const device = await database.collection<Device>('connect_devices').findOne({ userId, deviceId: input.data.deviceId, revokedAt: { $exists: false }, enabled: true })
       if (!device) return ctx.json({ success: false, message: 'This device is unavailable for playback sync' }, 403)
-      const sessions = database.collection<{ userId: ObjectId; ownerDeviceId: string; revision: number }>('connect_sessions')
+      const sessions = database.collection<{ userId: ObjectId; ownerDeviceId: string; revision: number; snapshot?: Snapshot }>('connect_sessions')
       const current = await sessions.findOne({ userId })
-      if (current && current.ownerDeviceId !== input.data.deviceId) return ctx.json({ success: false, message: 'Playback is owned by another device' }, 409)
+      if (current && current.ownerDeviceId !== input.data.deviceId && !input.data.claim) {
+        const ownerDevice = await database.collection<Device>('connect_devices').findOne({ userId, deviceId: current.ownerDeviceId })
+        const ownerStatus = ownerDevice ? getConnectDeviceStatus(ownerDevice.lastSeenAt) : 'offline'
+        if (ownerStatus === 'online' && current.snapshot?.isPlaying) {
+          return ctx.json({ success: false, message: 'Playback is owned by another device' }, 409)
+        }
+      }
       const revision = (current?.revision ?? -1) + 1
       const result = await sessions.updateOne(
-        current ? { userId, ownerDeviceId: input.data.deviceId, revision: current.revision } : { userId },
+        { userId },
         { $set: { ownerDeviceId: input.data.deviceId, sessionId: input.data.snapshot.sessionId, revision, snapshot: { ...input.data.snapshot, revision }, updatedAt: new Date() }, $setOnInsert: { createdAt: new Date() } },
-        { upsert: !current }
+        { upsert: true }
       )
       if (!result.matchedCount && !result.upsertedCount) return ctx.json({ success: false, message: 'Playback changed on another device' }, 409)
       return ctx.json({ success: true, data: { ownerDeviceId: input.data.deviceId, revision } })
@@ -249,7 +255,7 @@ export class ConnectController implements Routes {
       ])
       if (source?.deviceId === target?.deviceId) return ctx.json({ success: false, message: 'Choose another device' }, 400)
       if (!source || !target || getConnectDeviceStatus(target.lastSeenAt) !== 'online') return ctx.json({ success: false, message: 'Target device is not eligible to receive playback' }, 409)
-      if (!session || session.ownerDeviceId !== source.deviceId || !session.snapshot.track) return ctx.json({ success: false, message: 'There is no transferable playback session on this device' }, 409)
+      if (!session || !session.snapshot?.track) return ctx.json({ success: false, message: 'There is no transferable playback session on this device' }, 409)
       const handoffs = database.collection<Handoff>('connect_handoffs')
       const existing = await handoffs.findOne({ userId, sourceDeviceId: source.deviceId, targetDeviceId: target.deviceId, state: { $in: ['PENDING', 'ACCEPTED', 'TARGET_READY', 'COMMITTED'] }, expiresAt: { $gt: new Date() } })
       if (existing) return ctx.json({ success: true, data: existing })
