@@ -34,7 +34,10 @@ export const getDatabase = (): Promise<Db> => {
         database.collection('otps').createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
         database.collection('connect_devices').createIndex({ userId: 1, deviceId: 1 }, { unique: true }),
         database.collection('connect_sessions').createIndex({ userId: 1 }, { unique: true }),
-        database.collection('connect_handoffs').createIndex({ userId: 1, expiresAt: 1 })
+        database.collection('connect_handoffs').createIndex({ userId: 1, expiresAt: 1 }),
+        database.collection('user_taste_profiles').createIndex({ userId: 1 }, { unique: true }),
+        database.collection('song_mixes_snapshots').createIndex({ userId: 1, dateKey: 1 }, { unique: true }),
+        database.collection('song_mixes_snapshots').createIndex({ userId: 1, generatedAt: -1 })
       ])
       return database
     })

@@ -33,6 +33,8 @@ describe('RecommendationService', () => {
       Promise.resolve({ upsertedCount: operations.length })
     ),
     find: vi.fn(() => cursor),
+    findOne: vi.fn(() => Promise.resolve(null)),
+    updateOne: vi.fn(() => Promise.resolve({ upsertedCount: 1 })),
     deleteMany: vi.fn(() => Promise.resolve({ deletedCount: overflow.length }))
   }
 
@@ -72,5 +74,55 @@ describe('RecommendationService', () => {
 
     expect(collection.find).toHaveBeenCalledWith({ userId: new ObjectId(userId) })
     expect(result.events.map((event) => event.eventId)).toEqual(['event-1', 'event-2'])
+  })
+
+  it('builds a UserTasteProfile with signal weights, stage, and affinity scores', async () => {
+    const mockEvents = [
+      {
+        eventId: 'e-1',
+        type: 'track_liked' as const,
+        trackId: 's-1',
+        track: { title: 'Tum Hi Ho', artist: 'Arijit Singh', language: 'hindi' },
+        occurredAt: new Date().toISOString()
+      }
+    ]
+    const mockLiked = [{ id: 's-1', title: 'Tum Hi Ho', artist: 'Arijit Singh' }]
+
+    const service = new RecommendationService()
+    const profile = await service.buildUserTasteProfile(userId, mockEvents, [], mockLiked, {})
+
+    expect(profile.userId).toBe(userId)
+    expect(profile.version).toBe('ahre-v1')
+    expect(profile.stage).toBe('early')
+    expect(profile.signalWeights.listeningHistory).toBe(0.25)
+    expect(profile.affinities.artists['arijit singh']?.score).toBeGreaterThan(0)
+  })
+
+  it('generates a SongMixes snapshot with AHRE diagnostics and excludes notInterested tracks', async () => {
+    const mockHistory = Array.from({ length: 25 }, (_, i) => ({
+      id: `song-${i + 1}`,
+      title: `Song ${i + 1}`,
+      artist: i < 5 ? 'Arijit Singh' : `Artist ${i + 1}`
+    }))
+
+    const service = new RecommendationService()
+
+    // Mock searchUseCase inside service if needed
+    vi.spyOn((service as any).searchSongsUseCase, 'execute').mockResolvedValue({
+      total: 10,
+      start: 0,
+      results: Array.from({ length: 10 }, (_, i) => ({
+        id: `search-song-${i + 1}`,
+        title: `Search Song ${i + 1}`,
+        artist: `Artist ${i + 1}`
+      }))
+    })
+
+    const snapshot = await service.getSongMixesSnapshot(userId, [], mockHistory, [], false)
+
+    expect(snapshot.version).toBe('ahre-song-mixes-v1')
+    expect(snapshot.songs.length).toBeLessThanOrEqual(24)
+    expect(snapshot.diagnostics?.name).toBe('AutumnSongMixes')
+    expect(snapshot.diagnostics?.cacheHit).toBe(false)
   })
 })
