@@ -31,7 +31,8 @@ const safeTrack = (track) => {
     ...(track.album ? { album: String(track.album).slice(0, 250) } : {}),
     ...(track.duration != null ? { duration: track.duration } : {}),
     ...(track.language ? { language: String(track.language).slice(0, 64) } : {}),
-    ...(track.queueSource ? { queueSource: String(track.queueSource).slice(0, 32) } : {})
+    ...(track.queueSource ? { queueSource: String(track.queueSource).slice(0, 32) } : {}),
+    ...(track.queueOccurrenceId ? { queueOccurrenceId: String(track.queueOccurrenceId).slice(0, 300) } : {})
   }
 }
 
@@ -50,8 +51,14 @@ const resolveTransferredQueue = async (snapshot) => {
   const tracks = Array.isArray(snapshot.queue) ? snapshot.queue.slice() : []
   const currentTrack = snapshot.track
   const currentId = String(currentTrack?.id || '')
+  const currentOccurrenceId = String(currentTrack?.queueOccurrenceId || '')
   let index = Number.isInteger(snapshot.currentIndex) ? snapshot.currentIndex : -1
-  if (!tracks.some((track) => String(track?.id) === currentId)) {
+  const occurrenceIndex = currentOccurrenceId
+    ? tracks.findIndex((track) => String(track?.queueOccurrenceId || '') === currentOccurrenceId)
+    : -1
+  if (occurrenceIndex >= 0) {
+    index = occurrenceIndex
+  } else if (!tracks.some((track) => String(track?.id) === currentId)) {
     index = Math.max(0, Math.min(index, tracks.length))
     tracks.splice(index, 0, currentTrack)
   } else if (index < 0 || String(tracks[index]?.id) !== currentId) {
@@ -71,9 +78,14 @@ const resolveTransferredQueue = async (snapshot) => {
         const resolved = await getSongById(id)
         const audio = getBestAudioUrl(resolved?.downloadUrl) || getBestAudioUrl(resolved?.audio) || resolved?.audio
         if (!resolved || !audio) throw new Error(`Could not resolve playable audio for ${queuedTrack.title || queuedTrack.name || 'a song in the queue'}.`)
-        resolvedById.set(id, { ...queuedTrack, ...resolved, audio })
+        resolvedById.set(id, { ...resolved, audio })
       }
-      tracks[trackIndex] = resolvedById.get(id)
+      const occurrenceId = queuedTrack.queueOccurrenceId
+      tracks[trackIndex] = {
+        ...queuedTrack,
+        ...resolvedById.get(id),
+        ...(occurrenceId ? { queueOccurrenceId: occurrenceId } : {})
+      }
     }
   })
   await Promise.all(workers)

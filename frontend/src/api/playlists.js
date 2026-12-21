@@ -1,6 +1,7 @@
 import axiosInstance from './axiosInstance'
 import { getBestImageUrl } from '../utils/mediaQuality'
 import { mapWithConcurrency } from './requestQueue'
+import { fetchCompletePlaylistWithClient } from './playlistPagination'
 
 export const moodPlaylistSeeds = [
   { mood: 'romantic', query: 'romantic songs playlist' },
@@ -89,6 +90,10 @@ export const searchPlaylists = async (query, limit = 10, page = 0) => {
 
   return (response.data?.data?.results || []).map(normalizePlaylist)
 }
+
+export const fetchCompletePlaylist = (id, options = {}) => (
+  fetchCompletePlaylistWithClient(axiosInstance, id, options)
+)
 
 export const getMixForYouPlaylists = async (history = [], limit = 10) => {
   const queries = getDailyMoodPlaylistQueries(history, limit)

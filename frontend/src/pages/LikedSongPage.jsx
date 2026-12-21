@@ -7,7 +7,6 @@ import SongActionsMenu from '../components/common/SongActionsMenu'
 import NowPlayingOverlay from '../components/common/NowPlayingOverlay'
 import SongSortMenu from '../components/common/SongSortMenu'
 import { sortSongs } from '../utils/sortSongs'
-import { createLikedSongQueue } from '../utils/recommendationQueue'
 
 function LikedSongCover({ song, active }) {
   const [imageFailed, setImageFailed] = useState(false)
@@ -63,18 +62,28 @@ export default function LikedSongPage() {
   const sortedSongs = useMemo(() => {
     return sortSongs(filteredSongs, sortMode)
   }, [filteredSongs, sortMode])
+  const completeSortedSongs = useMemo(() => sortSongs(likedSongs, sortMode), [likedSongs, sortMode])
 
   const playAll = () => {
-    if (sortedSongs.length) {
-      const selectedSong = sortedSongs[0]
-      playTrack(selectedSong, sortedSongs, createLikedSongQueue(selectedSong, likedSongs))
-    }
+    if (completeSortedSongs.length) playTrack(completeSortedSongs[0], {
+      mode: 'collection',
+      source: 'liked_music',
+      collection: completeSortedSongs,
+      selectedIndex: 0,
+      collectionId: 'liked-music'
+    })
   }
 
   const shuffleAll = () => {
-    if (!likedSongs.length) return
-    const shuffledQueue = createLikedSongQueue(likedSongs[Math.floor(Math.random() * likedSongs.length)], likedSongs)
-    playTrack(shuffledQueue[0], shuffledQueue, shuffledQueue)
+    if (!completeSortedSongs.length) return
+    const shuffledQueue = [...completeSortedSongs].sort(() => Math.random() - 0.5)
+    playTrack(shuffledQueue[0], {
+      mode: 'collection',
+      source: 'liked_music',
+      collection: shuffledQueue,
+      selectedIndex: 0,
+      collectionId: 'liked-music'
+    })
   }
 
   return (
@@ -134,9 +143,15 @@ export default function LikedSongPage() {
               {sortedSongs.map((song, index) => {
                 const active = String(currentTrack?.id) === String(song.id) && isPlaying
                 return (
-                  <article key={song.id} className={`flex items-center gap-3 border-b border-white/6  px-2 md:px-4 py-2 md:py-2.5 last:border-b-0 ${active ? 'bg-[#c88d3b]/10' : 'hover:bg-white/4'}`}>
+                  <article key={`${song.id}:${index}`} className={`flex items-center gap-3 border-b border-white/6  px-2 md:px-4 py-2 md:py-2.5 last:border-b-0 ${active ? 'bg-[#c88d3b]/10' : 'hover:bg-white/4'}`}>
                       <span className="w-6 hidden sm:block text-center text-xs text-white/35">{index + 1}</span>
-                        <button type="button" onClick={() => playTrack(song, sortedSongs, createLikedSongQueue(song, likedSongs))} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                        <button type="button" onClick={() => playTrack(song, {
+                          mode: 'collection',
+                          source: 'liked_music',
+                          collection: completeSortedSongs,
+                          selectedIndex: completeSortedSongs.indexOf(song),
+                          collectionId: 'liked-music'
+                        })} className="flex min-w-0 flex-1 items-center gap-3 text-left">
                           <LikedSongCover song={song} active={active} />
                           <span className="min-w-0">
                             <span className="block truncate text-sm font-semibold">

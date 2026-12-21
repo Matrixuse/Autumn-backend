@@ -323,7 +323,7 @@ export default function ArtistPage() {
           <div ref={mobileScrollContainerRef} className="grow overflow-y-auto p-1 pt-5 pb-4 custom-scrollbar">
             <div className="grid grid-cols-1 gap-2">
               {filteredSongs.map((song) => (
-                <div key={song.id} className="group relative cursor-pointer rounded bg-[#0f0f0f]/50 p-1 transition-colors hover:bg-[#282828]/80" onClick={() => playTrack(song, filteredSongs)}>
+                <div key={song.id} className="group relative cursor-pointer rounded bg-[#0f0f0f]/50 p-1 transition-colors hover:bg-[#282828]/80" onClick={() => playTrack(song, { source: 'quick_picks' })}>
                   <div className="relative flex w-full min-w-0 items-start gap-2 ">
                     <div className="cover-container h-11 w-11 shrink-0 rounded-md">
                       <img src={song.image || 'https://placehold.co/400x400/1F2937/FFFFFF?text=Music'} alt={song.title} className="h-full w-full object-cover" />
@@ -387,7 +387,7 @@ export default function ArtistPage() {
           <div ref={desktopScrollContainerRef} className="mt-2 min-h-0 flex-1 overflow-y-auto p-4 pb-28 md:p-4 md:pb-28 scrollbar-none">
             <div className="space-y-1 md:space-y-1 scrollbar-none">
               {filteredSongs.map((song) => (
-                <div key={song.id} className="group relative flex cursor-pointer items-center gap-1 overflow-visible rounded border-b border-gray-800 bg-[#0f0f0f]/50 px-1 py-1 transition-colors hover:bg-[#282828]/80 md:gap-4 md:px-1 md:py-1 lg:pr-5" onClick={() => playTrack(song, filteredSongs)}>
+                <div key={song.id} className="group relative flex cursor-pointer items-center gap-1 overflow-visible rounded border-b border-gray-800 bg-[#0f0f0f]/50 px-1 py-1 transition-colors hover:bg-[#282828]/80 md:gap-4 md:px-1 md:py-1 lg:pr-5" onClick={() => playTrack(song, { source: 'quick_picks' })}>
                   <div className="cover-container h-10 w-10 shrink-0 rounded">
                     <img src={song.image || 'https://placehold.co/400x400/1F2937/FFFFFF?text=Music'} alt={song.title} className="h-full w-full object-cover" />
                     {isPlaying && String(currentTrack?.id) === String(song?.id) && <NowPlayingOverlay />}

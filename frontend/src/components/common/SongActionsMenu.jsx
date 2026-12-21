@@ -4,12 +4,13 @@ import { Ban, ListEnd, ListPlus, MoreVertical, Pin, ThumbsUp, UserRound, Radio, 
 import { useNavigate } from 'react-router-dom'
 import { usePlayer } from '../../context/PlayerContext'
 import axiosInstance from '../../api/axiosInstance'
+import { fetchCompletePlaylist } from '../../api/playlists'
 import { getBestAudioUrl, getBestImageUrl } from '../../utils/mediaQuality'
 
 const getArtistId = (song) => song?.artists?.primary?.[0]?.id || song?.artists?.all?.[0]?.id || song?.artistId
 const getArtistName = (song) => song?.artists?.primary?.[0]?.name || song?.artists?.all?.[0]?.name || String(song?.artist || '').split(',')[0].trim()
 
-export default function SongActionsMenu({ song, queue = [], itemType = 'song', items = [], alwaysVisible = false, mobileAlwaysVisible = false, tabletAlwaysVisible = false, onDelete }) {
+export default function SongActionsMenu({ song, itemType = 'song', items = [], alwaysVisible = false, mobileAlwaysVisible = false, tabletAlwaysVisible = false, onDelete }) {
   const [open, setOpen] = useState(false)
   const menuRef = useRef(null)
   const triggerRef = useRef(null)
@@ -87,8 +88,10 @@ export default function SongActionsMenu({ song, queue = [], itemType = 'song', i
   const resolveCollectionTracks = async () => {
     if (items.length) return items
     const endpoint = itemType === 'album' ? '/albums' : '/playlists'
-    const response = await axiosInstance.get(endpoint, { params: { id: song?.id, limit: 1000 } })
-    const tracks = response.data?.data?.songs || []
+    const data = endpoint === '/playlists'
+      ? await fetchCompletePlaylist(song?.id)
+      : (await axiosInstance.get(endpoint, { params: { id: song?.id } })).data?.data
+    const tracks = data?.songs || []
     return tracks.map((track) => ({
       id: track.id,
       title: track.name || track.title || 'Unknown Track',
@@ -147,9 +150,8 @@ export default function SongActionsMenu({ song, queue = [], itemType = 'song', i
   const startMix = async () => {
     setBusy(true)
     try {
-      const tracks = isSong ? queue : await resolveCollectionTracks()
-      const shuffled = [...tracks].sort(() => Math.random() - 0.5)
-      if (shuffled.length) playTrack(shuffled[0], shuffled)
+      const tracks = isSong ? [song] : await resolveCollectionTracks()
+      if (tracks.length) playTrack(tracks[0], { source: 'quick_picks' })
     } finally {
       setBusy(false)
       close()

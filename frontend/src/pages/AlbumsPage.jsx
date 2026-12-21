@@ -13,13 +13,13 @@ import Loader from '../components/common/Loader';
 import NowPlayingOverlay from '../components/common/NowPlayingOverlay';
 
 const normalizeSong = (song = {}) => ({
-  id: song.id || song._id || `${song.name || song.title || 'song'}-${Math.random().toString(36).slice(2, 8)}`,
-  title: song.name || song.title || 'Unknown Track',
+  id: song.id || song._id || '',
+  title: song.name || song.title || '',
   artist: Array.isArray(song.artists?.all)
     ? song.artists.all.map((artist) => artist?.name || artist?.title).filter(Boolean).join(', ')
     : Array.isArray(song.artists?.primary)
       ? song.artists.primary.map((artist) => artist?.name || artist?.title).filter(Boolean).join(', ')
-      : song.artist || song.subtitle || ' ',
+      : song.artist || song.subtitle || '',
   image: getBestImageUrl(song.image || song.cover || song.artwork || song.thumbnail || song.more_info?.images || []) || null,
   audio: getBestAudioUrl(song.downloadUrl || song.audio) || null,
   duration: Number(song.duration || song.more_info?.duration || 0) || 0,
@@ -152,6 +152,17 @@ export default function AlbumsPage() {
     const seconds = Math.floor(duration % 60);
     return `${minutes}:${String(seconds).padStart(2, '0')}`;
   };
+  const playAlbumSong = (song) => {
+    const selectedIndex = songs.indexOf(song);
+    if (selectedIndex < 0) return;
+    playTrack(song, {
+      mode: 'collection',
+      source: 'album',
+      collection: songs,
+      selectedIndex,
+      collectionId: albumId
+    });
+  };
 
   if (loading) {
     return (
@@ -234,7 +245,7 @@ export default function AlbumsPage() {
           <div ref={mobileScrollContainerRef} className="grow overflow-y-auto pt-5 md:p-4 pb-24 custom-scrollbar">
             <div className="grid grid-cols-1 gap-2">
               {hasSearchResults ? filteredSongs.map((song) => (
-                <div key={song.id} className="group relative cursor-pointer rounded bg-[#0f0f0f]/50 p-1 transition-colors hover:bg-[#282828]/80" onClick={() => playTrack(song, songs)}>
+                <div key={song.id} className="group relative cursor-pointer rounded bg-[#0f0f0f]/50 p-1 transition-colors hover:bg-[#282828]/80" onClick={() => playAlbumSong(song)}>
                   <div className="relative flex w-full min-w-0 items-start gap-3">
                     <div className="cover-container h-10 w-10 shrink-0 rounded-md">
                       <img src={song.image || 'https://placehold.co/400x400/1F2937/FFFFFF?text=Music'} alt={song.title} className="h-full w-full object-cover" />
@@ -311,7 +322,7 @@ export default function AlbumsPage() {
           <div ref={desktopScrollContainerRef} className="min-h-0 flex-1 overflow-y-auto p-4 pb-28 scrollbar-none">
             <div className="mr-3 space-y-1 md:space-y-1">
               {hasSearchResults ? filteredSongs.map((song) => (
-                <div key={song.id} className="group relative flex cursor-pointer items-center gap-1 overflow-visible rounded border-b border-gray-800 bg-[#0f0f0f]/50 px-1 py-1 pr-12 transition-colors hover:bg-[#282828]/80 lg:gap-4 lg:px-1 lg:py-1 lg:pr-14 md:gap-4 md:px-1 md:py-1 md:pr-1" onClick={() => playTrack(song, songs)}>
+                <div key={song.id} className="group relative flex cursor-pointer items-center gap-1 overflow-visible rounded border-b border-gray-800 bg-[#0f0f0f]/50 px-1 py-1 pr-12 transition-colors hover:bg-[#282828]/80 lg:gap-4 lg:px-1 lg:py-1 lg:pr-14 md:gap-4 md:px-1 md:py-1 md:pr-1" onClick={() => playAlbumSong(song)}>
                   <div className="cover-container h-10 w-10 shrink-0 rounded">
                     <img src={song.image || 'https://placehold.co/400x400/1F2937/FFFFFF?text=Music'} alt={song.title} className="h-full w-full object-cover" />
                     {isPlaying && String(currentTrack?.id) === String(song?.id) && <NowPlayingOverlay />}

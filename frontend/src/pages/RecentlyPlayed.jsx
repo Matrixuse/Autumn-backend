@@ -6,13 +6,25 @@ export default function RecentlyPlayed() {
   const { listenHistory, currentTrack, isPlaying, playTrack } = usePlayer()
 
   const playAll = () => {
-    if (listenHistory.length) playTrack(listenHistory[0], listenHistory)
+    if (listenHistory.length) playTrack(listenHistory[0], {
+      mode: 'direct',
+      source: 'quick_picks',
+      collection: listenHistory,
+      selectedIndex: 0,
+      collectionId: 'recently-played'
+    })
   }
 
   const shuffleAll = () => {
     if (!listenHistory.length) return
     const shuffled = [...listenHistory].sort(() => Math.random() - 0.5)
-    playTrack(shuffled[0], shuffled)
+    playTrack(shuffled[0], {
+      mode: 'direct',
+      source: 'quick_picks',
+      collection: shuffled,
+      selectedIndex: 0,
+      collectionId: 'recently-played-shuffle'
+    })
   }
 
   return (

@@ -191,7 +191,7 @@ export default function SearchBar({ disabled = false, onSearchStateChange }) {
         const matchingSong = songs.find((song) => formatResultLabel(song, 'song').trim().toLowerCase() === normalizedValue)
         const selectedSong = matchingSong || songs[0]
 
-        if (selectedSong) playTrack(selectedSong, songs)
+        if (selectedSong) playTrack(selectedSong, { source: 'search' })
       } catch {}
       clearSelection()
       return
@@ -202,11 +202,10 @@ export default function SearchBar({ disabled = false, onSearchStateChange }) {
         console.log('[SEARCH] SELECTED SONG', {
           id: item.id,
           name: item.name,
-          artists: getSongArtists(item),
-          downloadUrl: item.downloadUrl
+          artists: getSongArtists(item)
         })
       }
-      playTrack(item)
+      playTrack(item, { source: 'search' })
       clearSelection()
       return
     }

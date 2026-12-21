@@ -481,9 +481,10 @@ const getSearchSongs = async (apiClient, query, limit = 50) => {
 
 export const resolveQueueSelection = (queue, track) => {
   const currentQueue = Array.isArray(queue) ? queue : []
-  const existingIndex = track?.id
-    ? currentQueue.findIndex((queuedTrack) => String(queuedTrack.id) === String(track.id))
-    : -1
+  const occurrenceId = track?.queueOccurrenceId
+  const existingIndex = occurrenceId
+    ? currentQueue.findIndex((queuedTrack) => queuedTrack?.queueOccurrenceId === occurrenceId)
+    : currentQueue.findIndex((queuedTrack) => queuedTrack === track)
 
   if (existingIndex >= 0) {
     return {
@@ -495,6 +496,26 @@ export const resolveQueueSelection = (queue, track) => {
   }
 
   return { queue: [track], currentIndex: 0, track, shouldRegenerate: true }
+}
+
+export const buildCollectionPlaybackQueue = (collection, selectedIndex, occurrencePrefix = 'collection') => {
+  const songs = Array.isArray(collection) ? collection : []
+  if (!Number.isInteger(selectedIndex) || selectedIndex < 0 || selectedIndex >= songs.length) return []
+
+  const originalIndices = [
+    selectedIndex,
+    ...songs.map((_, index) => index).filter((index) => index !== selectedIndex)
+  ]
+
+  return originalIndices.map((originalIndex) => {
+    const song = songs[originalIndex]
+    if (!song || typeof song !== 'object') return song
+    const id = String(song.id || song._id || `index-${originalIndex}`)
+    return {
+      ...song,
+      queueOccurrenceId: `${occurrencePrefix}:${originalIndex}:${id}`
+    }
+  })
 }
 
 const stableHash = (value) => [...String(value)].reduce((hash, character) => ((hash << 5) - hash + character.charCodeAt(0)) | 0, 0)

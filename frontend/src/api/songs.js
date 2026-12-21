@@ -741,8 +741,8 @@ export const getLongToListenSongs = async (history = [], limit = 24) => {
   return merged.slice(0, targetCount)
 }
 
-export const getSongById = async (id) => {
-  const response = await axiosInstance.get(`/songs/${encodeURIComponent(String(id))}`)
+export const getSongById = async (id, { signal } = {}) => {
+  const response = await axiosInstance.get(`/songs/${encodeURIComponent(String(id))}`, { signal })
   const data = response.data?.data
   return Array.isArray(data) ? data[0] || null : data || null
 }

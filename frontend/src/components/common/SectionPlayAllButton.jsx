@@ -11,7 +11,13 @@ export default function SectionPlayAllButton({ songs = [], onPlay, className = '
             onPlay()
             return
         }
-        playTrack(tracks[0], tracks)
+        playTrack(tracks[0], {
+            mode: 'direct',
+            source: 'quick_picks',
+            collection: tracks,
+            selectedIndex: 0,
+            collectionId: 'section'
+        })
     }
 
     return (

@@ -349,7 +349,7 @@ export default function MobilePlayerPage() {
               </div>
               <div className="scrollbar-none grid auto-cols-80 grid-flow-col grid-rows-4 gap-x-2 gap-y-1 overflow-x-auto pb-3">
                 {relatedTracks.map((track, index) => (
-                  <div key={track.id || `${track.title}-${index}`} role="button" tabIndex={0} onClick={() => playTrack(track, relatedTracks)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); playTrack(track, relatedTracks) } }} className="group flex h-16 min-w-0 items-center gap-3 rounded-lg bg-black/5 px-2 text-left transition hover:bg-white/10">
+                  <div key={track.id || `${track.title}-${index}`} role="button" tabIndex={0} onClick={() => playTrack(track, { source: 'quick_picks' })} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); playTrack(track, { source: 'quick_picks' }) } }} className="group flex h-16 min-w-0 items-center gap-3 rounded-lg bg-black/5 px-2 text-left transition hover:bg-white/10">
                     <div className="cover-container h-12 w-12 shrink-0 rounded bg-white/10">
                       {getBestImageUrl(track.image) ? <img src={getBestImageUrl(track.image)} alt="" className="h-full w-full object-cover" /> : <div className="h-full w-full art-sheen" />}
                       {isPlaying && String(currentTrack?.id) === String(track?.id) && <NowPlayingOverlay />}

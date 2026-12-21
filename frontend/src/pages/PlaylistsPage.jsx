@@ -1,9 +1,8 @@
 import React, { useCallback, useMemo, useRef, useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Play, Pause, Shuffle, Search, X, Pencil } from 'lucide-react';
-import axiosInstance from '../api/axiosInstance';
 import PlaylistCard from '../components/cards/PlaylistCard';
-import { searchPlaylists } from '../api/playlists';
+import { fetchCompletePlaylist, searchPlaylists } from '../api/playlists';
 import { usePlayer } from '../context/PlayerContext';
 import { getBestAudioUrl, getBestImageUrl } from '../utils/mediaQuality';
 import SongActionsMenu from '../components/common/SongActionsMenu';
@@ -98,15 +97,17 @@ export default function PlaylistPage({ libraryOption = '' }) {
         setLoadError('');
 
         const localPlaylist = userPlaylists.find((item) => String(item.id) === String(encodedPlaylistId));
-        if (localPlaylist) {
+        if (localPlaylist && !localPlaylist.isSaved) {
           const normalizedLocalSongs = (localPlaylist.songs || []).map((song) => ({
-            id: song.id,
-            title: song.name || song.title || 'Unknown Track',
+            id: song.id || song._id || '',
+            title: song.name || song.title || '',
             artist: Array.isArray(song.artists?.all || song.artists?.primary)
               ? (song.artists.all || song.artists.primary).map((artist) => artist?.name || artist?.title).filter(Boolean).join(', ')
-              : song.artist || song.subtitle || ' ',
+              : song.artist || song.subtitle || '',
             image: getBestImageUrl(song.image || song.cover || song.thumbnail || []),
             audio: getBestAudioUrl(song.downloadUrl || song.audio),
+            album: typeof song.album === 'string' ? song.album : song.album?.name,
+            language: song.language || song.more_info?.language,
             duration: Number(song.duration || song.more_info?.duration || 0) || 0,
             raw: song,
           }));
@@ -120,19 +121,21 @@ export default function PlaylistPage({ libraryOption = '' }) {
           return;
         }
 
-        const response = await axiosInstance.get('/playlists', { params: { id: encodedPlaylistId, limit: 1000 }, signal: controller.signal });
-        const data = response.data?.data;
+        const playlistId = localPlaylist?.sourceId || encodedPlaylistId;
+        const data = await fetchCompletePlaylist(playlistId, { signal: controller.signal });
         const normalized = (data?.songs || []).map((song) => ({
-          id: song.id,
-          title: song.name || song.title || 'Unknown Track',
-          artist: (song.artists?.all || song.artists?.primary || []).map((artist) => artist?.name || artist?.title).filter(Boolean).join(', ') || ' ',
+          id: song.id || song._id || '',
+          title: song.name || song.title || '',
+          artist: (song.artists?.all || song.artists?.primary || []).map((artist) => artist?.name || artist?.title).filter(Boolean).join(', ') || song.artist || song.subtitle || '',
           image: getBestImageUrl(song.image) || null,
           audio: getBestAudioUrl(song.downloadUrl || song.audio || song.more_info?.encrypted_media_url) || null,
+          album: typeof song.album === 'string' ? song.album : song.album?.name,
+          language: song.language || song.more_info?.language,
           duration: Number(song.duration || 0) || 0,
           raw: song
         }));
         if (!controller.signal.aborted) {
-          setPlaylist(data || null);
+          setPlaylist(data ? { ...data, ...(localPlaylist?.isSaved ? { isSaved: true } : {}) } : null);
           setPlaylistTitle(data?.name || playlistRouteName || 'Playlist');
           setSongs(normalized);
 
@@ -181,7 +184,9 @@ export default function PlaylistPage({ libraryOption = '' }) {
   const displayName = playlist?.name || playlistTitle || 'Playlist';
   const dailySongs = songs;
   const sortedSongs = useMemo(() => sortSongs(dailySongs, sortMode), [dailySongs, sortMode]);
-  const isLocalPlaylist = userPlaylists.some((item) => String(item.id) === String(encodedPlaylistId));
+  const activeLibraryPlaylist = userPlaylists.find((item) => String(item.id) === String(encodedPlaylistId));
+  const isLocalPlaylist = Boolean(activeLibraryPlaylist && !activeLibraryPlaylist.isSaved);
+  const isSavedCollection = Boolean(activeLibraryPlaylist?.isSaved);
 
   const handleSavePlaylistDetails = (event) => {
     event.preventDefault();
@@ -250,15 +255,24 @@ export default function PlaylistPage({ libraryOption = '' }) {
     return `${minutes}:${String(seconds).padStart(2, '0')}`;
   }, []);
 
-  const handleSelectSong = useCallback((songId) => {
+  const handleSelectSong = useCallback((song) => {
     const queueSource = isVibeShuffleMode
       ? [...sortedSongs].sort(() => Math.random() - 0.5)
       : sortedSongs;
 
-    const selectedIndex = queueSource.findIndex(s => String(s.id) === String(songId));
+    const selectedIndex = queueSource.findIndex((entry) => entry === song || (
+      song?.queueOccurrenceId && entry?.queueOccurrenceId === song.queueOccurrenceId
+    ));
 
-    if (queueSource[selectedIndex >= 0 ? selectedIndex : 0]) playTrack(queueSource[selectedIndex >= 0 ? selectedIndex : 0], queueSource);
-  }, [isVibeShuffleMode, playTrack, sortedSongs]);
+    if (selectedIndex < 0) return;
+    playTrack(queueSource[selectedIndex], {
+      mode: 'collection',
+      source: isSavedCollection ? 'saved_library_collection' : 'playlist',
+      collection: queueSource,
+      selectedIndex,
+      collectionId: encodedPlaylistId
+    });
+  }, [encodedPlaylistId, isSavedCollection, isVibeShuffleMode, playTrack, sortedSongs]);
 
   useEffect(() => {
     if (searchOpen && searchInputRef.current) {
@@ -371,7 +385,7 @@ export default function PlaylistPage({ libraryOption = '' }) {
                     <button
                       onClick={() => {
                         if (sortedSongs.length > 0) {
-                          handleSelectSong(sortedSongs[0].id);
+                          handleSelectSong(sortedSongs[0]);
                         }
                       }}
                       className="flex h-10 w-10 items-center justify-center rounded-full bg-blue-600 shadow-sm shadow-red-500/40 transition-all hover:bg-blue-500"
@@ -413,24 +427,24 @@ export default function PlaylistPage({ libraryOption = '' }) {
           <div ref={mobileScrollContainerRef} className="grow overflow-y-auto custom-scrollbar p-1 pt-5 pb-24">
           {filteredSongs.length > 0 ? (
             <div className="grid grid-cols-1 gap-2">
-              {filteredSongs.map((song) => {
+              {filteredSongs.map((song, index) => {
                 const isActive = String(currentTrack?.id) === String(song.id) && isPlaying;
                 return (
                   <div
-                    key={song.id}
+                    key={`${song.id}:${index}`}
                     role="button"
                     tabIndex={0}
-                    onClick={() => handleSelectSong(song.id)}
+                    onClick={() => handleSelectSong(song)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        handleSelectSong(song.id);
+                        handleSelectSong(song);
                       }
                     }}
                     className="group relative cursor-pointer bg-[#0f0f0f]/50 p-1 transition-colors hover:bg-[#282828]/80"
                   >
                     <div className="relative flex gap-3 items-start min-w-0 w-full">
-                      <div onClick={() => handleSelectSong(song.id)} className="cover-container relative cursor-pointer shrink-0 overflow-hidden rounded-md">
+                      <div onClick={() => handleSelectSong(song)} className="cover-container relative cursor-pointer shrink-0 overflow-hidden rounded-md">
                         <ImageWithFallback
                           src={song.image}
                           alt={song.title}
@@ -500,7 +514,7 @@ export default function PlaylistPage({ libraryOption = '' }) {
                   <button
                     onClick={() => {
                       if (sortedSongs.length > 0) {
-                        handleSelectSong(sortedSongs[0].id);
+                        handleSelectSong(sortedSongs[0]);
                       }
                     }}
                     className="flex h-14 w-14 items-center justify-center rounded-full bg-blue-600 shadow-sm shadow-red-500/40 transition-all hover:bg-blue-500 md:h-16 md:w-16"
@@ -541,18 +555,18 @@ export default function PlaylistPage({ libraryOption = '' }) {
           <div ref={desktopScrollContainerRef} className="flex-1 min-h-0 mt-2 overflow-y-auto overscroll-contain custom-scrollbar p-4 pb-28 md:p-4 md:pb-28">
             {filteredSongs.length > 0 ? (
               <div className="space-y-1 md:space-y-1 mr-8">
-                {filteredSongs.map((song) => {
+                {filteredSongs.map((song, index) => {
                   const isActive = String(currentTrack?.id) === String(song.id) && isPlaying;
                   return (
                     <div
-                      key={song.id}
+                      key={`${song.id}:${index}`}
                       role="button"
                       tabIndex={0}
-                      onClick={() => handleSelectSong(song.id)}
+                      onClick={() => handleSelectSong(song)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
                           e.preventDefault();
-                          handleSelectSong(song.id);
+                          handleSelectSong(song);
                         }
                       }}
                       className="group relative z-0 flex cursor-pointer items-center gap-1 overflow-visible rounded border-b border-gray-800 bg-[#0f0f0f]/50 px-1 py-1 pr-12 transition-colors hover:bg-[#282828]/80 md:gap-4 md:px-1 md:py-1 md:pr-14"

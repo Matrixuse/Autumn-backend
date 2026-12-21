@@ -3,7 +3,10 @@ import { SortableContext, sortableKeyboardCoordinates, useSortable, verticalList
 import { CSS } from '@dnd-kit/utilities'
 import { Settings2 } from 'lucide-react'
 
+const getSortableId = (track, index) => String(track?.queueOccurrenceId || `${track?.id}:${index}`)
+
 function SortableQueueItem({ track, index, renderItem }) {
+  const occurrenceId = getSortableId(track, index)
   const {
     attributes,
     listeners,
@@ -12,7 +15,7 @@ function SortableQueueItem({ track, index, renderItem }) {
     transform,
     transition,
     isDragging
-  } = useSortable({ id: String(track.id) })
+  } = useSortable({ id: occurrenceId })
 
   const dragHandle = (
     <button
@@ -48,17 +51,17 @@ export default function SortableQueueList({ tracks, reorderQueue, renderItem, cl
   const handleDragEnd = ({ active, over }) => {
     if (!over || active.id === over.id) return
 
-    const fromIndex = tracks.findIndex((track) => String(track.id) === String(active.id))
-    const toIndex = tracks.findIndex((track) => String(track.id) === String(over.id))
+    const fromIndex = tracks.findIndex((track, index) => getSortableId(track, index) === String(active.id))
+    const toIndex = tracks.findIndex((track, index) => getSortableId(track, index) === String(over.id))
     if (fromIndex >= 0 && toIndex >= 0) reorderQueue(fromIndex, toIndex)
   }
 
   return (
     <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
-      <SortableContext items={tracks.map((track) => String(track.id))} strategy={verticalListSortingStrategy}>
+      <SortableContext items={tracks.map(getSortableId)} strategy={verticalListSortingStrategy}>
         <div className={className}>
           {tracks.map((track, index) => (
-            <SortableQueueItem key={track.id} track={track} index={index} renderItem={renderItem} />
+            <SortableQueueItem key={track.queueOccurrenceId || `${track.id}:${index}`} track={track} index={index} renderItem={renderItem} />
           ))}
         </div>
       </SortableContext>

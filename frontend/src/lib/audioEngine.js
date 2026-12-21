@@ -76,7 +76,8 @@ let onError = () => {}
 let retryCount = 0
 let failureHandled = false
 let handoffSourcePending = false
-let playedIds = new Set(currentIndex >= 0 && queue[currentIndex]?.id ? [String(queue[currentIndex].id)] : [])
+const getQueueEntryId = (song) => String(song?.queueOccurrenceId || song?.id || '')
+let playedIds = new Set(currentIndex >= 0 && queue[currentIndex]?.id ? [getQueueEntryId(queue[currentIndex])] : [])
 let restorePending = Boolean(restoreQueue && queue[currentIndex])
 let preloadEnabled = PRELOAD_NEXT
 let preloadedUrl = null
@@ -138,6 +139,7 @@ const trimSong = (song) => {
     language: song.language || '',
     year: song.year || '',
     duration: song.duration || 0,
+    queueOccurrenceId: song.queueOccurrenceId || '',
     hasLyrics: Boolean(song.hasLyrics),
     playCount: song.playCount || 0
   }
@@ -262,7 +264,7 @@ const setSource = (song, index, { shouldPlay = true, position = 0, retry = false
       activeObjectUrl = null
     }
   }
-  if (shuffle && song.id) playedIds.add(String(song.id))
+  if (shuffle && song.id) playedIds.add(getQueueEntryId(song))
   const id = String(song.id || '')
   const source = preloadedTrackId === id && preloadedUrl ? preloadedUrl : pickUrl(song)
   if (preloadedTrackId === id && preloadedUrl) {
@@ -299,11 +301,11 @@ const selectNextIndex = () => {
   }
   if (shuffle) {
     let candidates = queue.map((song, index) => ({ song, index }))
-      .filter(({ song }) => song?.id && !playedIds.has(String(song.id)))
+      .filter(({ song }) => song?.id && !playedIds.has(getQueueEntryId(song)))
     if (!candidates.length && repeat === 'all') {
-      playedIds = new Set([String(queue[currentIndex]?.id || '')])
+      playedIds = new Set([getQueueEntryId(queue[currentIndex])])
       candidates = queue.map((song, index) => ({ song, index }))
-        .filter(({ song }) => song?.id && !playedIds.has(String(song.id)))
+        .filter(({ song }) => song?.id && !playedIds.has(getQueueEntryId(song)))
     }
     return candidates.length ? candidates[Math.floor(Math.random() * candidates.length)].index : -1
   }
@@ -319,7 +321,7 @@ const advance = ({ shouldPlay = true, failed = false } = {}) => {
     return
   }
   const nextSong = queue[nextIndex]
-  if (shuffle && nextSong?.id) playedIds.add(String(nextSong.id))
+  if (shuffle && nextSong?.id) playedIds.add(getQueueEntryId(nextSong))
   setSource(nextSong, nextIndex, { shouldPlay, position: 0 })
   if (failed) logLifecycle('audio-skip-after-failure', { id: nextSong?.id || null })
 }
@@ -473,8 +475,8 @@ export const setQueue = (songs, startIndex = currentIndex) => {
   const previousIds = new Set(playedIds)
   queue = Array.isArray(songs) ? songs : []
   currentIndex = queue.length && Number.isInteger(startIndex) && startIndex >= 0 && startIndex < queue.length ? startIndex : -1
-  playedIds = new Set(queue.filter((song) => previousIds.has(String(song?.id || ''))).map((song) => String(song.id)))
-  if (currentIndex >= 0 && queue[currentIndex]?.id) playedIds.add(String(queue[currentIndex].id))
+  playedIds = new Set(queue.filter((song) => previousIds.has(getQueueEntryId(song))).map(getQueueEntryId))
+  if (currentIndex >= 0 && queue[currentIndex]?.id) playedIds.add(getQueueEntryId(queue[currentIndex]))
   persistQueue()
 }
 

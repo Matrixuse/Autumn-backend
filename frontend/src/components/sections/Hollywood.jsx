@@ -37,7 +37,7 @@ export default function Hollywood({ songs = [] }) {
     const handleSongClick = async (song) => {
         const audio = getBestAudioUrl(song?.audio || song?.downloadUrl || song?.more_info?.downloadUrl)
         if (audio) {
-            playTrack({ ...song, audio }, visibleSongs)
+            playTrack({ ...song, audio }, { source: 'quick_picks' })
             return
         }
 
@@ -67,8 +67,7 @@ export default function Hollywood({ songs = [] }) {
                 audio: getBestAudioUrl(playable.downloadUrl || playable.audio || playable.more_info?.downloadUrl),
                 duration: Number(playable.duration || song.duration || 0) || 0,
             }
-            const resolvedQueue = visibleSongs.map((entry) => entry.id === song.id ? resolvedSong : entry)
-            playTrack(resolvedSong, resolvedQueue)
+            playTrack(resolvedSong, { source: 'quick_picks' })
         } catch {
             // The fallback card stays visible when the search provider is unavailable.
         }
@@ -85,7 +84,16 @@ export default function Hollywood({ songs = [] }) {
                         Hollywood Vibes
                     </h2>
                 </div>
-                <SectionPlayAllButton songs={visibleSongs} onPlay={() => handleSongClick(visibleSongs[0])} />
+                <SectionPlayAllButton
+                    songs={visibleSongs}
+                    onPlay={() => playTrack(visibleSongs[0], {
+                        mode: 'direct',
+                        source: 'quick_picks',
+                        collection: visibleSongs,
+                        selectedIndex: 0,
+                        collectionId: 'hollywood-vibes'
+                    })}
+                />
             </div>
 
             <div className="scrollbar-none -mx-1 flex gap-3 overflow-x-auto px-1 pb-2">

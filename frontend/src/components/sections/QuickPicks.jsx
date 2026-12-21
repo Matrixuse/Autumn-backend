@@ -52,7 +52,7 @@ export default function QuickPicks({ songs = [], title = 'Quick picks', eyebrow 
                             <button
                                 type="button"
                                 aria-label={`Play ${song.title || 'song'}`}
-                                onClick={() => playTrack(song, visibleSongs)}
+                                onClick={() => playTrack(song, { source: 'quick_picks' })}
                                 className={`group cover-container relative aspect-square w-full rounded-lg bg-[#28251f] text-left transition ${
                                    isPlaying && String(currentTrack?.id) === String(song?.id) 
                                    ? 'border-4 border-white/90 shadow-md' // Replace with your desired light color highlight
@@ -89,7 +89,7 @@ export default function QuickPicks({ songs = [], title = 'Quick picks', eyebrow 
                                 <article
                                     key={song.id || `${song.title}-${columnIndex}-${index}`}
                                     className="group cursor-pointer rounded border border-white/0 bg-transparent p-0"
-                                    onClick={() => playTrack(song, visibleSongs)}
+                                    onClick={() => playTrack(song, { source: 'quick_picks' })}
                                 >
                                     <div className="mr-1 flex items-center gap-3 rounded bg-transparent p-1 transition hover:bg-white/2 md:mr-3">
                                         <div className="cover-container relative h-13 w-13 shrink-0 rounded bg-[#28251f] shadow-[0_8px_25px_rgba(0,0,0,0.35)]">
@@ -100,7 +100,7 @@ export default function QuickPicks({ songs = [], title = 'Quick picks', eyebrow 
                                                     {song.title?.slice(0, 2) || 'AU'}
                                                 </div>
                                             )}
-                                            <button type="button" aria-label={`Play ${song.title || 'song'}`} onClick={(event) => { event.stopPropagation(); playTrack(song, visibleSongs) }} className="absolute inset-0 grid place-items-center bg-black/45 opacity-0 transition group-hover:opacity-100">
+                                            <button type="button" aria-label={`Play ${song.title || 'song'}`} onClick={(event) => { event.stopPropagation(); playTrack(song, { source: 'quick_picks' }) }} className="absolute inset-0 grid place-items-center bg-black/45 opacity-0 transition group-hover:opacity-100">
                                                 <span className="grid h-7 w-7 place-items-center rounded-full bg-transparent text-white"><Play size={27} fill="currentColor" /></span>
                                             </button>
                                             {isPlaying && String(currentTrack?.id) === String(song?.id) && <NowPlayingOverlay />}

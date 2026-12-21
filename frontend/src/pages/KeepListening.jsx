@@ -201,7 +201,7 @@ export default function KeepListening() {
       </div>
       <div className="scrollbar-none auto-cols-72 grid grid-flow-col grid-rows-4 gap-x-3 gap-y-2 overflow-x-auto px-1 pb-3">
         {relatedSongs.slice(0, 24).map((song, index) => (
-          <div key={song.id || `${song.title}-${index}`} role="button" tabIndex={0} onClick={() => playTrack(song, relatedSongs)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); playTrack(song, relatedSongs) } }} className="group flex h-16 min-w-0 items-center gap-3 rounded-lg bg-white/5 px-2 text-left transition hover:bg-white/10">
+          <div key={song.id || `${song.title}-${index}`} role="button" tabIndex={0} onClick={() => playTrack(song, { source: 'quick_picks' })} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); playTrack(song, { source: 'quick_picks' }) } }} className="group flex h-16 min-w-0 items-center gap-3 rounded-lg bg-white/5 px-2 text-left transition hover:bg-white/10">
             <div className="cover-container h-12 w-12 shrink-0 rounded bg-white/10">
               {getBestImageUrl(song.image) ? <img src={getBestImageUrl(song.image)} alt="" className="h-full w-full object-cover" /> : <div className="h-full w-full art-sheen" />}
               {isPlaying && String(currentTrack?.id) === String(song?.id) && <NowPlayingOverlay />}

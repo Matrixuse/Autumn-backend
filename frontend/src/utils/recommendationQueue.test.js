@@ -13,6 +13,7 @@ import {
   diversifyRecommendationCandidates,
   createLikedSongQueue,
   buildUpNextQueue,
+  buildCollectionPlaybackQueue,
   shuffleRecommendationList,
   validateGeneratedQueue
 } from './recommendationQueue.js'
@@ -138,6 +139,26 @@ test('a section song absent from the active queue starts a new single-track queu
   assert.deepEqual(selection.queue, [selected])
   assert.equal(selection.currentIndex, 0)
   assert.equal(selection.shouldRegenerate, true)
+})
+
+test('a same-ID song selected outside the active queue is treated as a fresh source selection', () => {
+  const activeQueue = [track('same-id')]
+  const sectionSong = { ...activeQueue[0] }
+  const selection = resolveQueueSelection(activeQueue, sectionSong)
+
+  assert.equal(selection.shouldRegenerate, true)
+  assert.deepEqual(selection.queue, [sectionSong])
+})
+
+test('collection playback moves only the selected occurrence first without mutating or truncating the collection', () => {
+  const collection = [track('a'), track('b'), track('c'), track('b'), track('d')]
+  const queue = buildCollectionPlaybackQueue(collection, 3, 'playlist:mix-1')
+
+  assert.deepEqual(queue.map((song) => song.id), ['b', 'a', 'b', 'c', 'd'])
+  assert.equal(queue.length, collection.length)
+  assert.equal(queue[0].queueOccurrenceId, 'playlist:mix-1:3:b')
+  assert.notEqual(queue[0].queueOccurrenceId, queue[2].queueOccurrenceId)
+  assert.deepEqual(collection.map((song) => song.id), ['a', 'b', 'c', 'b', 'd'])
 })
 
 test('refill starts at the low-water threshold and is disabled with autoplay', () => {

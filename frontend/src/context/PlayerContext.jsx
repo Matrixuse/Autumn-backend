@@ -18,19 +18,18 @@ import {
   togglePlay as engineTogglePlay
 } from '../lib/audioEngine'
 import {
-  buildUpNextQueue,
+  buildCollectionPlaybackQueue,
   claimRecommendationEventKey,
-  getActiveDislikedTrackIds,
-  normalizeRecommendationSong,
   resolveQueueSelection
 } from '../utils/recommendationQueue'
 import axiosInstance from '../api/axiosInstance'
 import { fetchAccountData, importAccountData, patchAccountData } from '../api/accountData'
-import { fetchRecommendationProfile, persistRecommendationEvents } from '../api/recommendations'
+import { fetchRecommendationProfile, persistRecommendationEvents, requestUpNextQueue } from '../api/recommendations'
 import { deleteLikedSong, fetchLikedSongs, importLikedSongs, saveLikedSong } from '../api/likedSongs'
-import { getQuickPicksSongs, getSongById } from '../api/songs'
+import { getSongById } from '../api/songs'
 import { mergeLikedSongMetadata, needsLikedSongMetadata, normalizeLikedSong, normalizeLikedSongs } from '../utils/likedSong'
 import { setItemWithCacheEviction } from '../utils/storage'
+import { mapWithConcurrency } from '../api/requestQueue'
 
 const HISTORY_LIMIT = 18
 const PLAYER_PREFERENCES = {
@@ -47,6 +46,12 @@ const readBooleanPreference = (key, fallback) => {
     return fallback
   }
 }
+const logAutumnQueueEngine = (event, details = {}) => console.info('[AutumnQueueEngine]', event, {
+  timestamp: new Date().toISOString(),
+  ...details
+})
+const getMonotonicTime = () => globalThis.performance.now()
+const getPlaybackIdentity = (track) => String(track?.queueOccurrenceId || track?.id || '')
 const RECOMMENDATION_EVENT_LIMIT = 500
 const UPCOMING_QUEUE_TARGET = 50
 const LIKED_SONG_METADATA_LOOKUP_LIMIT = 8
@@ -281,6 +286,10 @@ export const PlayerProvider = ({ children }) => {
   const repeatModeRef = useRef(initialAudioState.repeat)
   const metadataSyncedRef = useRef(false)
   const recommendationRequestRef = useRef(0)
+  const recommendationAbortControllerRef = useRef(null)
+  const queueMutationRevisionRef = useRef(0)
+  const queueRef = useRef(queue)
+  const playbackInitiatedAtRef = useRef(null)
   const recommendationProfileUserRef = useRef('')
   const playbackSessionRef = useRef(null)
   const playbackSessionSequenceRef = useRef(0)
@@ -293,10 +302,27 @@ export const PlayerProvider = ({ children }) => {
   const recordedEventKeysRef = useRef(new Set())
   const shufflePlayedIdsRef = useRef(new Set())
   const recentlySeekedRef = useRef(false)
-  const resolvingQueueTrackIdsRef = useRef(new Set())
   const handoffPreparationRef = useRef(null)
   const gaplessPreloadRef = useRef(null)
   const preloadAudioRef = useRef(null)
+
+  const invalidatePendingRecommendations = () => {
+    recommendationRequestRef.current += 1
+    recommendationAbortControllerRef.current?.abort()
+    recommendationAbortControllerRef.current = null
+    setIsQueueLoading(false)
+    return recommendationRequestRef.current
+  }
+  const beginPlaybackGeneration = () => {
+    const requestId = invalidatePendingRecommendations()
+    const controller = new AbortController()
+    recommendationAbortControllerRef.current = controller
+    return { requestId, controller }
+  }
+  const commitQueue = (nextQueue) => {
+    queueRef.current = nextQueue
+    setQueue(nextQueue)
+  }
 
   const persistLikedSongChange = (songId, song) => {
     const userId = activeLikedUserRef.current
@@ -662,6 +688,8 @@ export const PlayerProvider = ({ children }) => {
     const handleAuthChange = () => {
       const userId = readLocalUserId()
       if (activeLikedUserRef.current !== userId) {
+        invalidatePendingRecommendations()
+        queueMutationRevisionRef.current += 1
         activeLikedUserRef.current = userId
         setActiveLikedUserId(userId)
         setLikedSongs(userId ? readLikedSongs(userId) : [])
@@ -704,135 +732,299 @@ export const PlayerProvider = ({ children }) => {
     return audio ? { ...track, audio } : track
   }
 
-  const buildQueueForSelection = async (sourceTrack, requestId) => {
-    const behaviorHistory = recommendationEvents
-      .filter((event) => ['track_started', 'meaningful_progress', 'track_completed', 'track_replayed'].includes(event.type))
-      .map((event) => ({ ...event.track, id: event.trackId }))
-      .filter((song) => song.title || song.artist)
-    const recentIds = new Set([
-      ...listenHistory.map((song) => String(song?.id || '')),
-      ...recommendationEvents
-        .filter((event) => event.type === 'track_started')
-        .slice(0, HISTORY_LIMIT)
-        .map((event) => String(event.trackId || ''))
-    ].filter(Boolean))
-    const listenedTrackMap = new Map()
-    for (const event of recommendationEvents) {
-      if (!['track_started', 'track_completed', 'track_replayed', 'track_liked'].includes(event.type)) continue
-      const id = String(event.trackId || event.track?.id || '')
-      if (!id) continue
-      const existing = listenedTrackMap.get(id)
-      listenedTrackMap.set(id, {
-        track: existing?.track || { ...event.track, id },
-        count: (existing?.count || 0) + (event.type === 'track_liked' ? 3 : 1)
-      })
-    }
-    const mostListened = [...listenedTrackMap.values()]
-      .sort((first, second) => second.count - first.count)
-      .slice(0, 30)
-      .map(({ track }) => track)
-    const collections = [listenAgain, userPlaylists]
-    const moodCollections = collections.flatMap((collection) => {
-      const items = Array.isArray(collection) ? collection : [collection]
-      return items.filter((item) => item?.mood || item?.moods || item?.vibe)
+  const buildQueueForSelection = async (sourceTrack, source, requestId, controller, accountId, queueRevision) => {
+    const startedAt = Date.now()
+    const { signal } = controller
+    logAutumnQueueEngine('generation-started', {
+      localGenerationId: requestId,
+      seedSongId: String(sourceTrack.id),
+      source,
+      targetCount: UPCOMING_QUEUE_TARGET
     })
-    const userId = readLocalUserId()
-    const quickPicks = await getQuickPicksSongs({
-      history: listenHistory,
-      moodSongs: moodCollections.flatMap((item) => item.songs || item.tracks || []),
-      likedSongs,
-      playbackEvents: recommendationEvents,
-      currentTrack: sourceTrack,
-      userId,
-      rotationKey: `up-next:${userId}:${sourceTrack.id}:${requestId}`
-    }).catch(() => [])
 
-    if (requestId !== recommendationRequestRef.current) return
-    const activeDislikes = getActiveDislikedTrackIds(recommendationEvents)
-    const disinterestedIds = [...new Set([...notInterested.map((id) => String(id)), ...activeDislikes])]
     try {
-      const generatedQueue = await buildUpNextQueue(sourceTrack, axiosInstance, {
-        targetUpcomingCount: UPCOMING_QUEUE_TARGET,
-        history: [...listenHistory, ...behaviorHistory],
-        collections,
-        moodCollections,
-        likedSongs,
-        followedArtists,
-        candidateSources: { quickPicks, mostListened },
-        notInterested: disinterestedIds,
-        recentIds,
-        skipEvents: recommendationEvents.filter((event) => event.type === 'track_skipped'),
-        refreshSeed: String(requestId)
+      const generated = await requestUpNextQueue(sourceTrack, source, {
+        signal,
+        targetCount: UPCOMING_QUEUE_TARGET,
+        apiClient: axiosInstance
       })
-      if (requestId !== recommendationRequestRef.current) return
-      const nextQueue = generatedQueue.map((song, index) => ({
-        ...song,
-        queueSource: index === 0 ? 'seed' : 'recommendation'
-      }))
-      setQueue(nextQueue)
-      setAudioEngineQueue(nextQueue, 0)
-      setCurrentIndex(0)
-    } catch {
-      // Keep the selected song playable when recommendation providers are unavailable.
+      if (signal.aborted || requestId !== recommendationRequestRef.current || accountId !== readLocalUserId()) {
+        logAutumnQueueEngine('stale-response-rejected', { localGenerationId: requestId, reason: 'generation-or-account-changed' })
+        return
+      }
+
+      const resolvedSongs = await mapWithConcurrency(generated.songs, async (song) => {
+        if (String(song.id || '') === String(sourceTrack.id)) return sourceTrack
+        if (getBestAudioUrl(song.downloadUrl) || getBestAudioUrl(song.audio)) return selectTrackAudio(song)
+        if (!song.id) return null
+        try {
+          const resolved = await getSongById(song.id, { signal })
+          if (!resolved) return null
+          return selectTrackAudio({
+            ...song,
+            ...resolved,
+            id: song.id,
+            image: song.image || getBestImageUrl(resolved.image) || resolved.image
+          })
+        } catch (error) {
+          if (signal.aborted) throw error
+          logAutumnQueueEngine('stream-resolution-failed', {
+            localGenerationId: requestId,
+            songId: song.id,
+            status: error?.response?.status || null
+          })
+          return null
+        }
+      }, 4)
+
+      const activeState = getAudioEngineState()
+      if (
+        signal.aborted
+        || requestId !== recommendationRequestRef.current
+        || accountId !== readLocalUserId()
+        || String(activeState.currentTrack?.id || '') !== String(sourceTrack.id)
+      ) {
+        logAutumnQueueEngine('stale-response-rejected', { localGenerationId: requestId, reason: 'playback-or-account-changed' })
+        return
+      }
+
+      const recommendations = resolvedSongs.slice(1)
+        .filter((song) => song?.id && (getBestAudioUrl(song.downloadUrl) || getBestAudioUrl(song.audio)))
+        .map((song) => ({
+          ...song,
+          queueSource: 'recommendation',
+          queueOccurrenceId: `recommendation:${requestId}:${String(song.id)}`
+        }))
+      const complete = generated.complete && recommendations.length === UPCOMING_QUEUE_TARGET - 1
+      let nextQueue
+
+      if (queueRevision !== queueMutationRevisionRef.current) {
+        const currentQueue = queueRef.current
+        const currentSeedIndex = currentQueue.findIndex((song) => (
+          song?.queueOccurrenceId === sourceTrack.queueOccurrenceId
+          || (!song?.queueOccurrenceId && String(song?.id) === String(sourceTrack.id))
+        ))
+        if (currentSeedIndex < 0) {
+          logAutumnQueueEngine('queue-mutation-conflict', {
+            localGenerationId: requestId,
+            mutationRevision: queueMutationRevisionRef.current
+          })
+          return
+        }
+        const existingIds = new Set(currentQueue.map((song) => String(song?.id || '')))
+        nextQueue = [...currentQueue]
+        for (const song of recommendations) {
+          if (existingIds.has(String(song.id))) continue
+          nextQueue.push(song)
+          existingIds.add(String(song.id))
+        }
+      } else {
+        nextQueue = [sourceTrack, ...recommendations]
+      }
+
+      let currentIndex = activeState.currentTrack?.queueOccurrenceId
+        ? nextQueue.findIndex((song) => song?.queueOccurrenceId === activeState.currentTrack.queueOccurrenceId)
+        : -1
+      if (currentIndex < 0 && activeState.currentTrack?.id) {
+        const currentIndexCandidate = activeState.currentIndex
+        currentIndex = String(nextQueue[currentIndexCandidate]?.id || '') === String(activeState.currentTrack.id)
+          ? currentIndexCandidate
+          : nextQueue.findIndex((song) => String(song?.id || '') === String(activeState.currentTrack.id))
+      }
+      if (currentIndex < 0 || currentIndex >= nextQueue.length) {
+        logAutumnQueueEngine('queue-update-rejected', {
+          localGenerationId: requestId,
+          reason: 'active-index-out-of-range',
+          queueSize: nextQueue.length
+        })
+        return
+      }
+
+      commitQueue(nextQueue)
+      setAudioEngineQueue(nextQueue, currentIndex)
+      setCurrentIndex(currentIndex)
+
+      const languageCounts = recommendations.reduce((counts, song) => {
+        const language = String(song.language || song.lang || 'unknown').toLowerCase()
+        counts[language] = (counts[language] || 0) + 1
+        return counts
+      }, {})
+      logAutumnQueueEngine('generation-completed', {
+        localGenerationId: requestId,
+        serverRequestId: generated.requestId,
+        seedSongId: String(sourceTrack.id),
+        source,
+        mode: 'intelligent_adaptive',
+        status: generated.httpStatus,
+        version: generated.version,
+        returnedSongCount: generated.returnedSongCount,
+        validatedSongCount: recommendations.length + 1,
+        finalActualQueueSize: nextQueue.length,
+        languageCounts,
+        durationMs: Date.now() - startedAt,
+        complete
+      })
+      if (!complete) {
+        logAutumnQueueEngine('generation-incomplete', {
+          localGenerationId: requestId,
+          returnedSongCount: generated.returnedSongCount,
+          validatedSongCount: recommendations.length + 1,
+          finalActualQueueSize: nextQueue.length
+        })
+      }
+    } catch (error) {
+      if (!signal.aborted && requestId === recommendationRequestRef.current) {
+        logAutumnQueueEngine('generation-failed', {
+          localGenerationId: requestId,
+          seedSongId: String(sourceTrack.id),
+          source,
+          status: error?.response?.status || null,
+          message: error?.message || 'Queue generation failed.'
+        })
+      }
     } finally {
-      if (requestId === recommendationRequestRef.current) setIsQueueLoading(false)
+      if (requestId === recommendationRequestRef.current) {
+        recommendationAbortControllerRef.current = null
+        setIsQueueLoading(false)
+      }
     }
   }
 
-  const playTrack = (track, _selectedQueue, queueOverride) => {
+  const playTrack = (track, playbackContext = {}, pendingGeneration = null) => {
     if (!track) return
-    if (!track.audio && !track.downloadUrl && track.id) {
-      const trackId = String(track.id)
-      if (resolvingQueueTrackIdsRef.current.has(trackId)) return
-      resolvingQueueTrackIdsRef.current.add(trackId)
-      getSongById(trackId).then((resolvedTrack) => {
-        if (!resolvedTrack) return
-        const sourceQueue = Array.isArray(queueOverride) ? queueOverride : queue
-        const resolvedQueue = sourceQueue.map((queuedTrack) => String(queuedTrack?.id) === trackId ? { ...queuedTrack, ...resolvedTrack } : queuedTrack)
-        playTrack({ ...track, ...resolvedTrack }, undefined, resolvedQueue)
-      }).catch(() => {}).finally(() => resolvingQueueTrackIdsRef.current.delete(trackId))
+    const context = Array.isArray(playbackContext) ? {} : playbackContext || {}
+    const generation = pendingGeneration || beginPlaybackGeneration()
+    const { requestId, controller } = generation
+    const accountId = generation.accountId ?? readLocalUserId()
+    if (requestId !== recommendationRequestRef.current || accountId !== readLocalUserId()) return
+    if (!pendingGeneration) {
+      playbackInitiatedAtRef.current = {
+        requestId,
+        trackId: String(track.id || ''),
+        source: context.source || 'quick_picks',
+        startedAt: getMonotonicTime()
+      }
+    }
+    if (!track.id) {
+      logAutumnQueueEngine('selection-rejected', { localGenerationId: requestId, reason: 'missing-song-id' })
+      controller.abort()
+      recommendationAbortControllerRef.current = null
       return
     }
 
-    const activeQueue = Array.isArray(queueOverride) ? queueOverride : queue
-    const selection = resolveQueueSelection(activeQueue, track)
+    if (!track.audio && !track.downloadUrl && track.id) {
+      getSongById(track.id, { signal: controller.signal }).then((resolvedTrack) => {
+        if (!resolvedTrack || requestId !== recommendationRequestRef.current || accountId !== readLocalUserId()) return
+        playTrack({
+          ...track,
+          ...resolvedTrack,
+          id: track.id,
+          image: track.image || getBestImageUrl(resolvedTrack.image) || resolvedTrack.image,
+          queueOccurrenceId: track.queueOccurrenceId
+        }, context, { ...generation, accountId })
+      }).catch((error) => {
+        if (!controller.signal.aborted && requestId === recommendationRequestRef.current) {
+          logAutumnQueueEngine('seed-stream-resolution-failed', {
+            localGenerationId: requestId,
+            seedSongId: String(track.id),
+            status: error?.response?.status || null
+          })
+        }
+      })
+      return
+    }
+
+    const source = context.source || 'quick_picks'
+    const mode = context.mode || (Array.isArray(context.collection) ? 'collection' : 'intelligent')
+    if (mode === 'collection' || mode === 'direct') {
+      const collection = Array.isArray(context.collection)
+        ? context.collection
+        : Array.isArray(context.queue) ? context.queue : [track]
+      const selectedIndex = Number.isInteger(context.selectedIndex)
+        ? context.selectedIndex
+        : collection.findIndex((song) => song === track || (
+          track.queueOccurrenceId && song?.queueOccurrenceId === track.queueOccurrenceId
+        ))
+      const orderedQueue = buildCollectionPlaybackQueue(
+        collection,
+        selectedIndex,
+        `${source}:${context.collectionId || 'section'}`
+      )
+      if (!orderedQueue.length) {
+        logAutumnQueueEngine('collection-playback-rejected', {
+          localGenerationId: requestId,
+          source,
+          reason: 'selected-occurrence-not-found'
+        })
+        controller.abort()
+        recommendationAbortControllerRef.current = null
+        return
+      }
+      const nextQueue = orderedQueue.map((song, index) => ({
+        ...selectTrackAudio(song),
+        queueSource: index === 0 ? 'seed' : 'collection'
+      }))
+      queueMutationRevisionRef.current += 1
+      commitQueue(nextQueue)
+      setAudioEngineQueue(nextQueue, 0)
+      setCurrentIndex(0)
+      setListenHistory((history) => pushHistory(history, nextQueue[0]))
+      setProgress(0)
+      controller.abort()
+      recommendationAbortControllerRef.current = null
+      enginePlayIndex(0)
+      return
+    }
+
+    const selection = resolveQueueSelection(queueRef.current, track)
     const selectedTrack = selectTrackAudio(selection.track)
 
     if (!selection.shouldRegenerate) {
-      recommendationRequestRef.current += 1
-      setIsQueueLoading(false)
       if (selectedTrack.queueSource === 'recommendation') recordRecommendationEvent(selectedTrack, 'recommendation_selected')
       setAudioEngineQueue(selection.queue, selection.currentIndex)
-      if (isShuffleEnabled) shufflePlayedIdsRef.current.add(String(selectedTrack.id))
+      if (isShuffleEnabled) shufflePlayedIdsRef.current.add(getPlaybackIdentity(selectedTrack))
+      commitQueue(selection.queue)
       setCurrentIndex(selection.currentIndex)
       setListenHistory((history) => pushHistory(history, selectedTrack))
       setProgress(0)
+      controller.abort()
+      recommendationAbortControllerRef.current = null
       enginePlayIndex(selection.currentIndex)
       return
     }
 
-    recommendationRequestRef.current += 1
-    const requestId = recommendationRequestRef.current
-    const sourceTrack = selectTrackAudio({ ...normalizeRecommendationSong(selection.track), queueSource: 'seed' })
+    const sourceTrack = selectTrackAudio({
+      ...track,
+      queueSource: 'seed',
+      queueOccurrenceId: `seed:${requestId}:${String(track.id)}`
+    })
     const nextQueue = [sourceTrack]
-    if (isShuffleEnabled) shufflePlayedIdsRef.current = new Set([String(sourceTrack.id)])
-    setQueue(nextQueue)
+    queueMutationRevisionRef.current += 1
+    if (isShuffleEnabled) shufflePlayedIdsRef.current = new Set([getPlaybackIdentity(sourceTrack)])
+    commitQueue(nextQueue)
     setAudioEngineQueue(nextQueue, 0)
     setCurrentIndex(0)
     setIsQueueLoading(true)
     setListenHistory((history) => pushHistory(history, sourceTrack))
     setProgress(0)
     enginePlayIndex(0)
-    buildQueueForSelection(sourceTrack, requestId)
+    buildQueueForSelection(
+      sourceTrack,
+      source,
+      requestId,
+      controller,
+      accountId,
+      queueMutationRevisionRef.current
+    )
   }
   const togglePlay = () => engineTogglePlay()
   const stopPlayback = () => {
+    invalidatePendingRecommendations()
     engineStop()
     setCurrentTrack(null)
-    setQueue([])
-    setIsQueueLoading(false)
+    commitQueue([])
     setCurrentIndex(-1)
-    recommendationRequestRef.current += 1
+    queueMutationRevisionRef.current += 1
     setProgress(0)
     setDuration(0)
   }
@@ -864,44 +1056,65 @@ export const PlayerProvider = ({ children }) => {
   const addToQueue = (track, playNext = false) => {
     if (!track?.id) return
 
-    const withoutTrack = queue.filter((item) => String(item.id) !== String(track.id))
-    const activeIndex = withoutTrack.findIndex((item) => String(item.id) === String(currentTrack?.id))
+    const activeQueue = queueRef.current
+    const activeTrack = getAudioEngineState().currentTrack
+    const activeIdentity = getPlaybackIdentity(activeTrack)
+    const withoutTrack = activeQueue.filter((item) => String(item.id) !== String(track.id))
+    const activeIndex = withoutTrack.findIndex((item) => getPlaybackIdentity(item) === activeIdentity)
     const insertionIndex = activeIndex < 0 ? (playNext ? 0 : withoutTrack.length) : playNext ? activeIndex + 1 : withoutTrack.length
     const nextQueue = [...withoutTrack]
-    nextQueue.splice(insertionIndex, 0, { ...track, queueSource: 'manual' })
-    setQueue(nextQueue)
-    const nextIndex = nextQueue.findIndex((item) => String(item.id) === String(currentTrack?.id))
+    nextQueue.splice(insertionIndex, 0, {
+      ...track,
+      queueSource: 'manual',
+      queueOccurrenceId: `manual:${Date.now()}:${Math.random().toString(36).slice(2)}`
+    })
+    queueMutationRevisionRef.current += 1
+    const nextIndex = nextQueue.findIndex((item) => getPlaybackIdentity(item) === activeIdentity)
+    commitQueue(nextQueue)
+    setAudioEngineQueue(nextQueue, nextIndex)
     if (nextIndex >= 0) setCurrentIndex(nextIndex)
   }
   const addTracksToQueue = (tracks, playNext = false) => {
     const validTracks = (Array.isArray(tracks) ? tracks : []).filter((track) => track?.id)
     if (!validTracks.length) return
 
+    const activeQueue = queueRef.current
     const additions = validTracks
-      .filter((track) => !queue.some((item) => String(item.id) === String(track.id)))
-      .map((track) => ({ ...track, queueSource: 'manual' }))
+      .filter((track) => !activeQueue.some((item) => String(item.id) === String(track.id)))
+      .map((track) => ({
+        ...track,
+        queueSource: 'manual',
+        queueOccurrenceId: `manual:${Date.now()}:${Math.random().toString(36).slice(2)}`
+      }))
     if (!additions.length) return
-    const activeIndex = queue.findIndex((item) => String(item.id) === String(currentTrack?.id))
-    const insertionIndex = activeIndex < 0 ? (playNext ? 0 : queue.length) : playNext ? activeIndex + 1 : queue.length
-    const nextQueue = [...queue]
+    const activeTrack = getAudioEngineState().currentTrack
+    const activeIdentity = getPlaybackIdentity(activeTrack)
+    const activeIndex = activeQueue.findIndex((item) => getPlaybackIdentity(item) === activeIdentity)
+    const insertionIndex = activeIndex < 0 ? (playNext ? 0 : activeQueue.length) : playNext ? activeIndex + 1 : activeQueue.length
+    const nextQueue = [...activeQueue]
     nextQueue.splice(insertionIndex, 0, ...additions)
-    setQueue(nextQueue)
-    const nextIndex = nextQueue.findIndex((item) => String(item.id) === String(currentTrack?.id))
+    queueMutationRevisionRef.current += 1
+    const nextIndex = nextQueue.findIndex((item) => getPlaybackIdentity(item) === activeIdentity)
+    commitQueue(nextQueue)
+    setAudioEngineQueue(nextQueue, nextIndex)
     if (nextIndex >= 0) setCurrentIndex(nextIndex)
   }
   const reorderQueue = (fromIndex, toIndex) => {
+    const activeQueue = queueRef.current
     if (!Number.isInteger(fromIndex) || !Number.isInteger(toIndex)) return
-    if (fromIndex < 0 || toIndex < 0 || fromIndex >= queue.length || toIndex >= queue.length || fromIndex === toIndex) return
+    if (fromIndex < 0 || toIndex < 0 || fromIndex >= activeQueue.length || toIndex >= activeQueue.length || fromIndex === toIndex) return
 
-    const playingTrackId = currentTrack?.id
-    const nextQueue = [...queue]
+    const playingIdentity = getPlaybackIdentity(getAudioEngineState().currentTrack)
+    const nextQueue = [...activeQueue]
     const [movedTrack] = nextQueue.splice(fromIndex, 1)
     nextQueue.splice(toIndex, 0, movedTrack)
-    setQueue(nextQueue)
+    queueMutationRevisionRef.current += 1
 
-    const nextCurrentIndex = playingTrackId == null
+    const nextCurrentIndex = !playingIdentity
       ? -1
-      : nextQueue.findIndex((track) => String(track.id) === String(playingTrackId))
+      : nextQueue.findIndex((track) => getPlaybackIdentity(track) === playingIdentity)
+    commitQueue(nextQueue)
+    setAudioEngineQueue(nextQueue, nextCurrentIndex)
     setCurrentIndex(nextCurrentIndex)
   }
   const addToListenAgain = (track) => {
@@ -943,27 +1156,29 @@ export const PlayerProvider = ({ children }) => {
     setUserPlaylists((items) => items.filter((playlist) => String(playlist.sourceId || playlist.id) !== String(item.id)))
   }
   const next = (manualSkip = true) => {
+    const activeQueue = queueRef.current
+    const activeCurrentIndex = getAudioEngineState().currentIndex
     let nextIndex
     let nextTrack
     const preloaded = gaplessPreloadRef.current
-    if (isGaplessPlaybackEnabled && preloaded && String(queue[preloaded.index]?.id || '') === preloaded.trackId) {
+    if (isGaplessPlaybackEnabled && preloaded && String(activeQueue[preloaded.index]?.id || '') === preloaded.trackId) {
       nextIndex = preloaded.index
-      nextTrack = queue[nextIndex]
+      nextTrack = activeQueue[nextIndex]
     } else if (isShuffleEnabled) {
-      const candidates = queue
+      const candidates = activeQueue
         .map((track, index) => ({ track, index }))
-        .filter(({ track }) => track?.id && !shufflePlayedIdsRef.current.has(String(track.id)))
+        .filter(({ track }) => track?.id && !shufflePlayedIdsRef.current.has(getPlaybackIdentity(track)))
       if (!candidates.length) return
       const selection = candidates[Math.floor(Math.random() * candidates.length)]
       nextIndex = selection.index
       nextTrack = selection.track
-      shufflePlayedIdsRef.current.add(String(nextTrack.id))
+      shufflePlayedIdsRef.current.add(getPlaybackIdentity(nextTrack))
     } else {
-      nextIndex = currentIndex + 1
-      nextTrack = queue[nextIndex]
+      nextIndex = activeCurrentIndex + 1
+      nextTrack = activeQueue[nextIndex]
     }
     if (!nextTrack) return
-    if (isShuffleEnabled) shufflePlayedIdsRef.current.add(String(nextTrack.id))
+    if (isShuffleEnabled) shufflePlayedIdsRef.current.add(getPlaybackIdentity(nextTrack))
     if (manualSkip && currentTrack) {
       const actualDuration = Number(audioRef.current?.duration) || Number(duration) || 0
       const actualProgress = Number(audioRef.current?.currentTime) || Number(progress) || 0
@@ -977,18 +1192,20 @@ export const PlayerProvider = ({ children }) => {
         })
       }
     }
-    recommendationRequestRef.current += 1
+    invalidatePendingRecommendations()
     const selectedTrack = selectTrackAudio(nextTrack)
-    const nextQueue = queue.map((queuedTrack, index) => index === nextIndex ? selectedTrack : queuedTrack)
-    setAudioEngineQueue(nextQueue, currentIndex)
+    const nextQueue = activeQueue.map((queuedTrack, index) => index === nextIndex ? selectedTrack : queuedTrack)
+    commitQueue(nextQueue)
+    setAudioEngineQueue(nextQueue, activeCurrentIndex)
     setListenHistory((history) => pushHistory(history, selectedTrack))
     enginePlayIndex(nextIndex)
   }
   const previous = () => {
-    const previousIndex = currentIndex - 1
-    const previousTrack = queue[previousIndex]
+    const activeQueue = queueRef.current
+    const previousIndex = getAudioEngineState().currentIndex - 1
+    const previousTrack = activeQueue[previousIndex]
     if (!previousTrack) return
-    recommendationRequestRef.current += 1
+    invalidatePendingRecommendations()
     enginePrevious()
   }
   const seek = (value) => {
@@ -1000,12 +1217,13 @@ export const PlayerProvider = ({ children }) => {
     engineSeekTo(position)
   }
   const prepareTransferredPlayback = (snapshot, resolvedQueue) => new Promise((resolve, reject) => {
+    invalidatePendingRecommendations()
     const tracks = Array.isArray(resolvedQueue) ? resolvedQueue : []
     const index = Math.max(0, Math.min(Number(snapshot.currentIndex) || 0, tracks.length - 1))
     const track = selectTrackAudio(tracks[index] || snapshot.track)
-    const transferredTracks = tracks.map((queuedTrack) => String(queuedTrack?.id) === String(track.id) ? track : queuedTrack)
-    setQueue(transferredTracks)
-      setAudioEngineQueue(transferredTracks, index)
+    const transferredTracks = tracks.map((queuedTrack, queuedIndex) => queuedIndex === index ? track : queuedTrack)
+    commitQueue(transferredTracks)
+    setAudioEngineQueue(transferredTracks, index)
     if (!track?.audio && !track?.downloadUrl) { resolve(false); return }
     if (handoffPreparationRef.current) {
       clearTimeout(handoffPreparationRef.current.timeout)
@@ -1019,8 +1237,7 @@ export const PlayerProvider = ({ children }) => {
       reject(new Error('Timed out while loading the transferred audio source.'))
     }, 12000)
     handoffPreparationRef.current = { position: Math.max(0, snapshot.positionMs / 1000), resolve, reject, timeout }
-    recommendationRequestRef.current += 1
-    setQueue(tracks)
+    commitQueue(tracks)
     setAudioEngineQueue(tracks, index)
     enginePlayIndex(index, { shouldPlay: false, position: Math.max(0, snapshot.positionMs / 1000), handoff: true })
     setProgress(Math.max(0, snapshot.positionMs / 1000))
@@ -1034,6 +1251,7 @@ export const PlayerProvider = ({ children }) => {
   })
   const setPlaybackPaused = (paused) => paused ? enginePause() : enginePlay()
   const pauseForHandoff = () => {
+    invalidatePendingRecommendations()
     const position = Number(audioRef.current?.currentTime) || progress || 0
     setProgress(position)
     enginePause()
@@ -1091,6 +1309,16 @@ export const PlayerProvider = ({ children }) => {
     }
   }
   const handlePlaybackStart = (track = currentTrack) => {
+    const initiated = playbackInitiatedAtRef.current
+    if (initiated && initiated.trackId === String(track?.id || '')) {
+      logAutumnQueueEngine('playback-started', {
+        localGenerationId: initiated.requestId,
+        seedSongId: initiated.trackId,
+        source: initiated.source,
+        playbackLatencyMs: getMonotonicTime() - initiated.startedAt
+      })
+      playbackInitiatedAtRef.current = null
+    }
     const session = ensurePlaybackSession(track)
     if (!session || session.started) return
     session.started = true
@@ -1156,7 +1384,7 @@ export const PlayerProvider = ({ children }) => {
   const toggleShuffle = () => {
     const nextEnabled = !isShuffleEnabled
     shufflePlayedIdsRef.current = nextEnabled && currentTrack?.id
-      ? new Set([String(currentTrack.id)])
+      ? new Set([getPlaybackIdentity(currentTrack)])
       : new Set()
     setIsShuffleEnabled(nextEnabled)
   }
@@ -1165,11 +1393,7 @@ export const PlayerProvider = ({ children }) => {
     repeatModeRef.current = nextEnabled ? 'one' : 'off'
     setIsRepeatEnabled(nextEnabled)
   }
-  const setAutoplayEnabled = (enabled) => {
-    recommendationRequestRef.current += 1
-    setIsQueueLoading(false)
-    setIsAutoplayEnabled(Boolean(enabled))
-  }
+  const setAutoplayEnabled = (enabled) => setIsAutoplayEnabled(Boolean(enabled))
   const setGaplessPlaybackEnabled = (enabled) => setIsGaplessPlaybackEnabled(Boolean(enabled))
   const setDataSavingEnabled = (enabled) => setIsDataSavingEnabled(Boolean(enabled))
   const toggleQueue = () => setIsQueueOpen((open) => !open)
@@ -1190,7 +1414,7 @@ export const PlayerProvider = ({ children }) => {
     let nextIndex = currentIndex + 1
     if (isShuffleEnabled) {
       const candidates = queue.map((track, index) => ({ track, index }))
-        .filter(({ track }) => track?.id && !shufflePlayedIdsRef.current.has(String(track.id)))
+        .filter(({ track }) => track?.id && !shufflePlayedIdsRef.current.has(getPlaybackIdentity(track)))
       if (!candidates.length) {
         gaplessPreloadRef.current = null
         setAudioEnginePreferredNext(-1, '')
@@ -1230,12 +1454,13 @@ export const PlayerProvider = ({ children }) => {
     configureAudioEngine({
       onTrackChanged: (song, index) => {
         const state = getAudioEngineState()
+        queueRef.current = state.queue
         setQueue(state.queue)
         setCurrentIndex(index)
         setCurrentTrack(song)
         setProgress(state.progress)
         setDuration(state.duration)
-        if (shuffleEnabledRef.current && song?.id) shufflePlayedIdsRef.current.add(String(song.id))
+        if (shuffleEnabledRef.current && song?.id) shufflePlayedIdsRef.current.add(getPlaybackIdentity(song))
         if (song) setListenHistory((history) => pushHistory(history, song))
       },
       onStateChange: (state) => {

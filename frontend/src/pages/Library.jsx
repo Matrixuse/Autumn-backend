@@ -270,7 +270,13 @@ export default function Library({locked = false}) {
                             />
                         </div>
                         <div className="pointer-events-none absolute inset-0 z-20 hidden opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 lg:block">
-                            <button type="button" disabled={!playlist.songs?.length} aria-label={`Play all from ${playlist.name || 'playlist'}`} title="Play all" onClick={(event) => { event.stopPropagation(); if (playlist.songs?.length) playTrack(playlist.songs[0], playlist.songs) }} className="pointer-events-auto absolute left-1/2 top-1/2 grid h-12 w-12 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-blue-100 text-black shadow-lg transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50">
+                            <button type="button" disabled={!playlist.songs?.length} aria-label={`Play all from ${playlist.name || 'playlist'}`} title="Play all" onClick={(event) => { event.stopPropagation(); if (playlist.songs?.length) playTrack(playlist.songs[0], {
+                                mode: 'collection',
+                                source: playlist.isSaved ? 'saved_library_collection' : 'playlist',
+                                collection: playlist.songs,
+                                selectedIndex: 0,
+                                collectionId: playlist.id
+                            }) }} className="pointer-events-auto absolute left-1/2 top-1/2 grid h-12 w-12 -translate-x-1/2 -translate-y-1/2 place-items-center rounded-full bg-blue-100 text-black shadow-lg transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50">
                                 <Play size={20} fill="currentColor" />
                             </button>
                             <div className="pointer-events-auto absolute right-2 top-2">
