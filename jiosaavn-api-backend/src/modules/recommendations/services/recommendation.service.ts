@@ -38,7 +38,7 @@ interface SongMixesSnapshotDocument {
   diagnostics?: Record<string, unknown>
 }
 
-interface UserTasteProfileDocument extends UserTasteProfile {
+interface UserTasteProfileDocument extends Omit<UserTasteProfile, 'userId'> {
   _id: ObjectId
   userId: ObjectId
 }

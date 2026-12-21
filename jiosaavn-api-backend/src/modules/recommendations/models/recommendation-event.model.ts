@@ -19,7 +19,9 @@ export const RecommendationEventModel = z.object({
     'track_unliked',
     'track_disliked',
     'track_undisliked',
-    'recommendation_selected'
+    'recommendation_selected',
+    'mood_playback',
+    'search_selected'
   ]),
   trackId: z.string().trim().min(1).max(128),
   track: RecommendationTrackModel.optional(),

@@ -18,14 +18,14 @@ export class RecommendationController implements Routes {
   private readonly authService: Pick<AuthService, 'getUserBySession'>
   private readonly recommendationService: Pick<
     RecommendationService,
-    'getProfile' | 'recordEvents' | 'getPastPlaysSnapshot' | 'getSongMixesSnapshot'
+    'getProfile' | 'recordEvents' | 'getPastPlaysSnapshot' | 'getSongMixesSnapshot' | 'generateUpNextQueue'
   >
 
   constructor(
     authService: Pick<AuthService, 'getUserBySession'> = new AuthService(),
     recommendationService: Pick<
       RecommendationService,
-      'getProfile' | 'recordEvents' | 'getPastPlaysSnapshot' | 'getSongMixesSnapshot'
+      'getProfile' | 'recordEvents' | 'getPastPlaysSnapshot' | 'getSongMixesSnapshot' | 'generateUpNextQueue'
     > = new RecommendationService()
   ) {
     this.authService = authService
