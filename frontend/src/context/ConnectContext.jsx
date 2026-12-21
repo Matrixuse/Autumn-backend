@@ -47,7 +47,7 @@ const logAutumnConnect = (event, handoffId, details = {}) => console.info('[Autu
 })
 
 const resolveTransferredQueue = async (snapshot) => {
-  const tracks = Array.isArray(snapshot.queue) ? snapshot.queue.slice(0, 100) : []
+  const tracks = Array.isArray(snapshot.queue) ? snapshot.queue.slice() : []
   const currentTrack = snapshot.track
   const currentId = String(currentTrack?.id || '')
   let index = Number.isInteger(snapshot.currentIndex) ? snapshot.currentIndex : -1
@@ -95,6 +95,7 @@ export function ConnectProvider({ children }) {
   const sourcePausedRef = useRef(new Set())
   const sourcePlaybackIntentRef = useRef(new Map())
   const targetPreparedRef = useRef(new Set())
+  const targetCommittedPreparedRef = useRef(new Set())
   const targetStartedRef = useRef(new Set())
   const targetNeedsGestureRef = useRef(new Set())
   const targetNeedsAckRef = useRef(new Set())
@@ -130,6 +131,7 @@ export function ConnectProvider({ children }) {
       incomingActionRef.current.clear()
       receivedIncomingRef.current.clear()
       targetPreparedRef.current.clear()
+      targetCommittedPreparedRef.current.clear()
       targetStartedRef.current.clear()
       targetNeedsGestureRef.current.clear()
       targetNeedsAckRef.current.clear()
@@ -171,10 +173,10 @@ export function ConnectProvider({ children }) {
       track: activeTrack,
       positionMs: Math.max(0, Math.round(Number(position || 0) * 1000)),
       isPlaying: Boolean(activePlayer.isPlaying),
-      queue: tracks.slice(0, 100),
-      currentIndex: Math.max(-1, Math.min(currentIndex, 99)),
+      queue: tracks,
+      currentIndex: Math.max(-1, currentIndex),
       shuffle: Boolean(activePlayer.isShuffleEnabled),
-      repeat: Boolean(activePlayer.isRepeatEnabled),
+      repeat: activePlayer.repeatMode || (activePlayer.isRepeatEnabled ? 'one' : 'off'),
       autoplay: Boolean(activePlayer.isAutoplayEnabled)
     }
   }
@@ -186,7 +188,7 @@ export function ConnectProvider({ children }) {
       try {
         const result = await savePlaybackSnapshot(deviceId, { ...snapshot, revision })
         const returnedRevision = Number(result?.snapshot?.revision ?? result?.revision)
-        sessionRevisionRef.current = Math.max(revision, Number.isFinite(returnedRevision) ? returnedRevision : revision) + 1
+        sessionRevisionRef.current = Number.isFinite(returnedRevision) ? returnedRevision : revision
         return result
       } catch (error) {
         if (isPlaybackOwnershipConflict(error)) {
@@ -194,6 +196,8 @@ export function ConnectProvider({ children }) {
           setPlaybackOwnedElsewhere(true)
           throw new Error(playbackOwnershipMessage)
         }
+        const code = error?.response?.data?.code
+        if (code) logAutumnConnect('session-sync-conflict', null, { code, status: error?.response?.status || null, message: error?.response?.data?.message || error.message })
         throw error
       }
     })
@@ -244,6 +248,7 @@ export function ConnectProvider({ children }) {
     const sync = () => {
       if (!playbackOwnershipKnown || playbackOwnedElsewhere || playbackOwnershipConflictRef.current) return
       if (transferRef.current && !['STARTED', 'CANCELLED', 'FAILED', 'EXPIRED'].includes(transferRef.current.state)) return
+      if (incomingRef.current && !['STARTED', 'CANCELLED', 'FAILED', 'EXPIRED'].includes(incomingRef.current.state)) return
       const snapshot = snapshotRef.current?.()
       if (snapshot?.track && active) persistSnapshot(snapshot).catch(() => {})
     }
@@ -301,17 +306,21 @@ export function ConnectProvider({ children }) {
               setTransfer((value) => value?._id === status._id ? { ...value, ...status } : value)
               if (status.state === 'TARGET_READY') {
                 const playbackIntent = sourcePlaybackIntentRef.current.get(status._id) ?? Boolean(status.snapshot?.isPlaying)
-                sourcePausedRef.current.add(status._id)
-                setTransfer((value) => value?._id === status._id ? { ...value, uiState: 'Moving playback...' } : value)
-                const activePlayer = playerRef.current
-                const position = activePlayer.pauseForHandoff?.() ?? activePlayer.progress
-                const finalSnapshot = { ...snapshotRef.current?.(position), isPlaying: playbackIntent }
-                try {
-                  const committed = await actOnPlaybackHandoff(status._id, deviceId, 'source-paused', finalSnapshot)
-                  logAutumnConnect('source-acknowledgement-sent', status._id, { state: committed?.state || 'unknown', playbackIntent })
-                  setTransfer((value) => value?._id === status._id ? { ...value, ...committed, uiState: 'Waiting for playback to start on the other device...' } : value)
-                } catch {
-                  setTransfer((value) => value?._id === status._id ? { ...value, state: 'TARGET_READY', uiState: 'Confirming the transfer with the other device...' } : value)
+                if (!sourcePausedRef.current.has(status._id)) {
+                  sourcePausedRef.current.add(status._id)
+                  setTransfer((value) => value?._id === status._id ? { ...value, uiState: 'Moving playback...' } : value)
+                  const activePlayer = playerRef.current
+                  const position = activePlayer.pauseForHandoff?.() ?? activePlayer.progress
+                  const finalSnapshot = { ...snapshotRef.current?.(position), isPlaying: playbackIntent }
+                  try {
+                    const committed = await actOnPlaybackHandoff(status._id, deviceId, 'source-paused', finalSnapshot)
+                    logAutumnConnect('source-acknowledgement-sent', status._id, { state: committed?.state || 'unknown', playbackIntent, positionMs: finalSnapshot.positionMs, queueLength: finalSnapshot.queue.length })
+                    setTransfer((value) => value?._id === status._id ? { ...value, ...committed, uiState: 'Waiting for playback to start on the other device...' } : value)
+                  } catch (sourceError) {
+                    sourcePausedRef.current.delete(status._id)
+                    logAutumnConnect('source-acknowledgement-rejected', status._id, { errorName: sourceError.name || 'Error', code: sourceError?.response?.data?.code || null })
+                    setTransfer((value) => value?._id === status._id ? { ...value, state: 'TARGET_READY', uiState: 'Confirming the transfer with the other device...' } : value)
+                  }
                 }
               } else if (['FAILED', 'CANCELLED', 'EXPIRED'].includes(status.state)) {
                 const playbackIntent = sourcePlaybackIntentRef.current.get(status._id)
@@ -340,7 +349,7 @@ export function ConnectProvider({ children }) {
               }
               if (status.state === 'COMMITTED' && currentIncoming?.state !== 'COMMITTED') {
                 logAutumnConnect('source-acknowledgement-received', status._id, { state: status.state })
-                logAutumnConnect('ownership-transition', status._id, { state: status.state, ownerDeviceId: deviceId })
+                logAutumnConnect('ownership-transition', status._id, { state: status.state, ownerDeviceId: status.sourceDeviceId, note: 'ownership remains source until started' })
               }
               setIncoming((value) => {
                 if (value?._id !== status._id) return value
@@ -355,7 +364,21 @@ export function ConnectProvider({ children }) {
                     : keepCurrentState ? value.state : status.state
                 return { ...value, ...status, state: pendingLocalState }
               })
-              if (status.state === 'COMMITTED' && !dismissedRef.current.has(status._id) && !['CANCELLED', 'FAILED', 'EXPIRED'].includes(currentIncoming?.state) && targetPreparedRef.current.has(status._id) && !targetStartedRef.current.has(status._id) && !targetNeedsGestureRef.current.has(status._id) && !targetNeedsAckRef.current.has(status._id)) {
+              if (status.state === 'COMMITTED' && !targetCommittedPreparedRef.current.has(status._id) && targetPreparedRef.current.has(status._id) && !dismissedRef.current.has(status._id)) {
+                try {
+                  const committedSnapshot = status.snapshot || {}
+                  const resolved = await resolveTransferredQueue(committedSnapshot)
+                  const prepared = await playerRef.current.prepareTransferredPlayback?.({ ...committedSnapshot, currentIndex: resolved.index }, resolved.queue)
+                  if (!prepared) throw new Error('Autumn could not restore the committed transferred playback state.')
+                  targetCommittedPreparedRef.current.add(status._id)
+                  logAutumnConnect('committed-snapshot-restored', status._id, { positionMs: Math.round((prepared.position ?? 0) * 1000), queueLength: resolved.queue.length, currentIndex: resolved.index, isPlaying: Boolean(committedSnapshot.isPlaying) })
+                } catch (preparationError) {
+                  logAutumnConnect('committed-snapshot-restoration-failed', status._id, { errorName: preparationError.name || 'Error' })
+                  const failed = await actOnPlaybackHandoff(status._id, deviceId, 'failed', undefined, 'PREPARATION_FAILED').catch(() => null)
+                  setIncoming((value) => value?._id === status._id ? { ...value, state: 'FAILED', ownerRestored: failed?.ownerRestored, error: preparationError.message || 'Could not restore committed playback.' } : value)
+                }
+              }
+              if (status.state === 'COMMITTED' && !dismissedRef.current.has(status._id) && !['CANCELLED', 'FAILED', 'EXPIRED'].includes(currentIncoming?.state) && targetCommittedPreparedRef.current.has(status._id) && !targetStartedRef.current.has(status._id) && !targetNeedsGestureRef.current.has(status._id) && !targetNeedsAckRef.current.has(status._id)) {
                 targetStartedRef.current.add(status._id)
                 if (!playbackIntent) {
                   try {
@@ -395,7 +418,7 @@ export function ConnectProvider({ children }) {
                     } else {
                       logAutumnConnect('audio-play-rejected', status._id, { name: result?.error?.name || 'Error' })
                       targetPreparedRef.current.delete(status._id)
-                      const failed = await actOnPlaybackHandoff(status._id, deviceId, 'failed').catch(() => null)
+                      const failed = await actOnPlaybackHandoff(status._id, deviceId, 'failed', undefined, 'PLAYBACK_START_FAILED').catch(() => null)
                       setIncoming((value) => value?._id === status._id ? { ...value, state: 'FAILED', ownerRestored: failed?.ownerRestored, error: result?.error?.message || 'Audio could not start on this device.' } : value)
                     }
                   }
@@ -427,6 +450,11 @@ export function ConnectProvider({ children }) {
 
   const movePlayback = async (targetDevice) => {
     if (!playerRef.current.currentTrack) throw new Error('Start a song before moving playback.')
+    if (!targetDevice?.enabled || !targetDevice?.allowReceiving || targetDevice?.status !== 'online') throw new Error('This device is not available to receive playback.')
+    if (targetDevice.deviceId === deviceId) throw new Error('Choose another device to move playback.')
+    const devices = await listConnectDevices(deviceId)
+    const currentDevice = (devices.devices || []).find((device) => device.isCurrent)
+    if (!currentDevice?.isPlaybackOwner) throw new Error('Playback is not owned by this device.')
     if (transferRef.current && !['STARTED', 'CANCELLED', 'FAILED', 'EXPIRED'].includes(transferRef.current.state)) throw new Error('A playback transfer is already in progress.')
     if (initiatingTransferRef.current) throw new Error('A playback transfer is already being requested.')
     initiatingTransferRef.current = true
@@ -472,7 +500,7 @@ export function ConnectProvider({ children }) {
           if (currentStatus?.state === 'COMMITTED' || currentStatus?.state === 'STARTED') return
           if (['FAILED', 'CANCELLED', 'EXPIRED'].includes(currentStatus?.state)) return
           const failed = currentStatus?.state === 'TARGET_READY'
-            ? await actOnPlaybackHandoff(request._id, deviceId, 'failed').catch(() => null)
+            ? await actOnPlaybackHandoff(request._id, deviceId, 'failed', undefined, 'NETWORK_TIMEOUT').catch(() => null)
             : null
           logAutumnConnect('source-acknowledgement-timeout', request._id, { state: currentStatus?.state || 'unknown' })
           setIncoming((value) => value?._id === request._id ? {
@@ -493,7 +521,7 @@ export function ConnectProvider({ children }) {
       }, 30_000)
       targetAckTimersRef.current.set(request._id, timeout)
     } catch (requestError) {
-      const failed = await actOnPlaybackHandoff(request._id, deviceId, 'failed').catch(() => null)
+      const failed = await actOnPlaybackHandoff(request._id, deviceId, 'failed', undefined, 'PREPARATION_FAILED').catch(() => null)
       logAutumnConnect('acceptance-request-result', request._id, { action: 'failed', state: failed?.state || 'request-failed', errorName: requestError.name || 'Error' })
       setIncomingError(requestError.message || 'Could not prepare playback.')
       setIncoming((value) => value?._id === request._id ? { ...value, state: 'FAILED' } : value)
@@ -569,7 +597,7 @@ export function ConnectProvider({ children }) {
       dismissedRef.current.add(request._id)
     } catch (requestError) {
       targetPreparedRef.current.delete(request._id)
-      const result = await actOnPlaybackHandoff(request._id, deviceId, 'failed').catch(() => null)
+      const result = await actOnPlaybackHandoff(request._id, deviceId, 'failed', undefined, 'PLAYBACK_START_FAILED').catch(() => null)
       logAutumnConnect('audio-play-rejected', request._id, { name: requestError.name || 'Error' })
       setIncoming((value) => value?._id === request._id ? { ...value, state: result?.state || 'FAILED', ownerRestored: result?.ownerRestored, error: requestError.message || 'Playback could not start.' } : value)
       setIncomingError(requestError.message || 'Playback could not start.')

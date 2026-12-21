@@ -37,7 +37,7 @@ export const listConnectDevices = async (deviceId = getConnectDeviceId()) => unw
 export const heartbeatConnectDevice = async (deviceId = getConnectDeviceId()) => unwrap(await axiosInstance.post('/connect/devices/heartbeat', { deviceId }, { withCredentials: true }))
 export const updateConnectDevice = async (deviceId, updates) => unwrap(await axiosInstance.patch(`/connect/devices/${encodeURIComponent(deviceId)}`, updates, { withCredentials: true }))
 export const revokeConnectDevice = async (deviceId) => unwrap(await axiosInstance.delete(`/connect/devices/${encodeURIComponent(deviceId)}`, { withCredentials: true }))
-export const savePlaybackSnapshot = async (deviceId, snapshot) => unwrap(await axiosInstance.put('/connect/session', { deviceId, snapshot }, { withCredentials: true }))
+export const savePlaybackSnapshot = async (deviceId, snapshot, claim) => unwrap(await axiosInstance.put('/connect/session', { deviceId, ...(typeof claim === 'boolean' ? { claim } : {}), snapshot }, { withCredentials: true }))
 export const createPlaybackHandoff = async (sourceDeviceId, targetDeviceId) => unwrap(await axiosInstance.post('/connect/handoffs', { sourceDeviceId, targetDeviceId }, { withCredentials: true }))
 export const getPendingPlaybackHandoff = async (deviceId) => unwrap(await axiosInstance.get('/connect/handoffs/pending', { params: { deviceId }, withCredentials: true }))
 export const getActivePlaybackHandoff = async (deviceId) => unwrap(await axiosInstance.get('/connect/handoffs/active', { params: { deviceId }, withCredentials: true }))

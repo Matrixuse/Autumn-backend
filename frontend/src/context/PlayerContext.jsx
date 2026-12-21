@@ -1026,8 +1026,10 @@ export const PlayerProvider = ({ children }) => {
     setProgress(Math.max(0, snapshot.positionMs / 1000))
     setIsPlaying(false)
     setIsShuffleEnabled(Boolean(snapshot.shuffle))
-    repeatModeRef.current = snapshot.repeat ? 'one' : 'off'
-    setIsRepeatEnabled(Boolean(snapshot.repeat))
+    repeatModeRef.current = snapshot.repeat === true
+      ? 'one'
+      : typeof snapshot.repeat === 'string' && snapshot.repeat !== 'false' ? snapshot.repeat : 'off'
+    setIsRepeatEnabled(repeatModeRef.current !== 'off')
     setIsAutoplayEnabled(Boolean(snapshot.autoplay))
   })
   const setPlaybackPaused = (paused) => paused ? enginePause() : enginePlay()
@@ -1269,7 +1271,7 @@ export const PlayerProvider = ({ children }) => {
   }, [isAutoplayEnabled, isRepeatEnabled, isShuffleEnabled, volume])
 
   return (
-    <PlayerContext.Provider value={{ currentTrack, queue, currentIndex, isQueueLoading, isAutoplayEnabled, setIsAutoplayEnabled: setAutoplayEnabled, isGaplessPlaybackEnabled, setIsGaplessPlaybackEnabled: setGaplessPlaybackEnabled, isDataSavingEnabled, setIsDataSavingEnabled: setDataSavingEnabled, listenHistory, likedSongs, followedArtists, toggleFollowArtist, recommendationEvents, isLiked, toggleLike, addToQueue, addTracksToQueue, reorderQueue, listenAgain, addToListenAgain, isNotInterested, markNotInterested, restoreInterest, addToLibrary, removeFromLibrary, userPlaylists, setUserPlaylists, searchHistory, setSearchHistory, feedbackHistory, setFeedbackHistory, isPlaying, progress, duration, volume, setVolume, isShuffleEnabled, isRepeatEnabled, isQueueOpen, playTrack, togglePlay, stopPlayback, next, previous, seek, toggleShuffle, toggleRepeat, toggleQueue, closeQueue, prepareTransferredPlayback, pauseForHandoff, setPlaybackPaused, startPreparedPlayback }}>
+    <PlayerContext.Provider value={{ currentTrack, queue, currentIndex, isQueueLoading, isAutoplayEnabled, setIsAutoplayEnabled: setAutoplayEnabled, isGaplessPlaybackEnabled, setIsGaplessPlaybackEnabled: setGaplessPlaybackEnabled, isDataSavingEnabled, setIsDataSavingEnabled: setDataSavingEnabled, listenHistory, likedSongs, followedArtists, toggleFollowArtist, recommendationEvents, isLiked, toggleLike, addToQueue, addTracksToQueue, reorderQueue, listenAgain, addToListenAgain, isNotInterested, markNotInterested, restoreInterest, addToLibrary, removeFromLibrary, userPlaylists, setUserPlaylists, searchHistory, setSearchHistory, feedbackHistory, setFeedbackHistory, isPlaying, progress, duration, volume, setVolume, isShuffleEnabled, isRepeatEnabled, repeatMode: repeatModeRef.current, isQueueOpen, playTrack, togglePlay, stopPlayback, next, previous, seek, toggleShuffle, toggleRepeat, toggleQueue, closeQueue, prepareTransferredPlayback, pauseForHandoff, setPlaybackPaused, startPreparedPlayback }}>
         {children}
         <audio ref={preloadAudioRef} preload="auto" aria-hidden="true" className="hidden" />
     </PlayerContext.Provider>
