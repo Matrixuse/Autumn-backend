@@ -7,6 +7,7 @@ import {
   getState as getAudioEngineState,
   pause as enginePause,
   playIndex as enginePlayIndex,
+  playNowWithResult as enginePlayWithResult,
   playNow as enginePlay,
   previous as enginePrevious,
   seekTo as engineSeekTo,
@@ -998,7 +999,7 @@ export const PlayerProvider = ({ children }) => {
     setProgress(position)
     engineSeekTo(position)
   }
-  const prepareTransferredPlayback = (snapshot, resolvedQueue) => new Promise((resolve) => {
+  const prepareTransferredPlayback = (snapshot, resolvedQueue) => new Promise((resolve, reject) => {
     const tracks = Array.isArray(resolvedQueue) ? resolvedQueue : []
     const index = Math.max(0, Math.min(Number(snapshot.currentIndex) || 0, tracks.length - 1))
     const track = selectTrackAudio(tracks[index] || snapshot.track)
@@ -1008,18 +1009,20 @@ export const PlayerProvider = ({ children }) => {
     if (!track?.audio && !track?.downloadUrl) { resolve(false); return }
     if (handoffPreparationRef.current) {
       clearTimeout(handoffPreparationRef.current.timeout)
+      if (handoffPreparationRef.current.seekHandler) audioRef.current?.removeEventListener('seeked', handoffPreparationRef.current.seekHandler)
       handoffPreparationRef.current.resolve(false)
     }
     const timeout = setTimeout(() => {
       if (!handoffPreparationRef.current) return
+      if (handoffPreparationRef.current.seekHandler) audioRef.current?.removeEventListener('seeked', handoffPreparationRef.current.seekHandler)
       handoffPreparationRef.current = null
-      resolve(false)
+      reject(new Error('Timed out while loading the transferred audio source.'))
     }, 12000)
-    handoffPreparationRef.current = { position: Math.max(0, snapshot.positionMs / 1000), resolve, timeout }
+    handoffPreparationRef.current = { position: Math.max(0, snapshot.positionMs / 1000), resolve, reject, timeout }
     recommendationRequestRef.current += 1
     setQueue(tracks)
     setAudioEngineQueue(tracks, index)
-    enginePlayIndex(index, { shouldPlay: false, position: Math.max(0, snapshot.positionMs / 1000) })
+    enginePlayIndex(index, { shouldPlay: false, position: Math.max(0, snapshot.positionMs / 1000), handoff: true })
     setProgress(Math.max(0, snapshot.positionMs / 1000))
     setIsPlaying(false)
     setIsShuffleEnabled(Boolean(snapshot.shuffle))
@@ -1036,14 +1039,40 @@ export const PlayerProvider = ({ children }) => {
   }
   const startPreparedPlayback = async () => {
     const audio = audioRef.current
-    if (!audio || !currentTrack) return false
-    try {
-      await enginePlay()
-      return true
-    } catch {
+    if (!audio || !currentTrack) return { ok: false, error: new Error('No prepared audio source is available.') }
+    const initialPosition = Number(audio.currentTime) || 0
+    const result = await enginePlayWithResult()
+    if (!result.ok) {
       setIsPlaying(false)
-      return false
+      return result
     }
+    const advanced = await new Promise((resolve) => {
+      let timeout
+      const cleanup = () => {
+        clearTimeout(timeout)
+        audio.removeEventListener('timeupdate', checkProgress)
+        audio.removeEventListener('playing', checkProgress)
+      }
+      const checkProgress = () => {
+        if (!audio.paused && Number(audio.currentTime) > initialPosition + 0.05) {
+          cleanup()
+          resolve(true)
+        }
+      }
+      audio.addEventListener('timeupdate', checkProgress)
+      audio.addEventListener('playing', checkProgress)
+      timeout = setTimeout(() => {
+        cleanup()
+        resolve(false)
+      }, 3000)
+      checkProgress()
+    })
+    if (!advanced) {
+      enginePause()
+      setIsPlaying(false)
+      return { ok: false, error: new Error('Audio started but its playback position did not advance.') }
+    }
+    return { ok: true }
   }
   const handleTimeUpdate = (position, actualDuration, track = currentTrack) => {
     recentlySeekedRef.current = false
@@ -1069,12 +1098,29 @@ export const PlayerProvider = ({ children }) => {
     setDuration(Number(event.currentTarget?.duration) || 0)
     if (handoffPreparationRef.current) {
       const preparation = handoffPreparationRef.current
-      handoffPreparationRef.current = null
-      const position = Math.max(0, Math.min(preparation.position, Number(event.currentTarget?.duration) || preparation.position))
-      event.currentTarget.currentTime = position
-      setProgress(position)
-      clearTimeout(preparation.timeout)
-      preparation.resolve(true)
+      const audioElement = event.currentTarget
+      const position = Math.max(0, Math.min(preparation.position, Number(audioElement?.duration) || preparation.position))
+      const finishSeek = () => {
+        if (handoffPreparationRef.current !== preparation || audioElement.seeking) return
+        const restoredPosition = Number(audioElement.currentTime) || 0
+        if (Math.abs(restoredPosition - position) > 0.5) return
+        handoffPreparationRef.current = null
+        audioElement.removeEventListener('seeked', preparation.seekHandler)
+        clearTimeout(preparation.timeout)
+        setProgress(restoredPosition)
+        preparation.resolve({ position: restoredPosition })
+      }
+      preparation.seekHandler = finishSeek
+      audioElement.addEventListener('seeked', finishSeek)
+      try {
+        audioElement.currentTime = position
+        finishSeek()
+      } catch (error) {
+        audioElement.removeEventListener('seeked', finishSeek)
+        handoffPreparationRef.current = null
+        clearTimeout(preparation.timeout)
+        preparation.reject(error)
+      }
     }
   }
   const handleAudioError = () => {
@@ -1082,7 +1128,11 @@ export const PlayerProvider = ({ children }) => {
     if (!preparation) return
     handoffPreparationRef.current = null
     clearTimeout(preparation.timeout)
-    preparation.resolve(false)
+    if (preparation.seekHandler) audioRef.current?.removeEventListener('seeked', preparation.seekHandler)
+    const mediaError = audioRef.current?.error
+    const error = new Error(`The transferred audio source failed to load${mediaError?.code ? ` (media error ${mediaError.code})` : ''}.`)
+    error.name = 'NotSupportedError'
+    preparation.reject(error)
   }
   const handlePlaybackEnded = (track, position, actualDuration) => {
     const session = ensurePlaybackSession(track)

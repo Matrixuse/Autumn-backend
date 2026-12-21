@@ -75,6 +75,7 @@ let onNeedMore = () => {}
 let onError = () => {}
 let retryCount = 0
 let failureHandled = false
+let handoffSourcePending = false
 let playedIds = new Set(currentIndex >= 0 && queue[currentIndex]?.id ? [String(queue[currentIndex].id)] : [])
 let restorePending = Boolean(restoreQueue && queue[currentIndex])
 let preloadEnabled = PRELOAD_NEXT
@@ -226,27 +227,33 @@ const setPlaybackState = (playing) => {
   writePosition(true)
 }
 
-const requestPlay = () => {
-  if (!audio || !queue[currentIndex]) return
+const requestPlayWithResult = () => {
+  if (!audio || !queue[currentIndex]) return Promise.resolve({ ok: false, error: new Error('No audio source is ready.') })
   let result
   try {
     result = audio.play()
-    setPlaybackState(true)
-  } catch {
+  } catch (error) {
     setPlaybackState(false)
-    return Promise.resolve(false)
+    return Promise.resolve({ ok: false, error })
   }
-  return Promise.resolve(result).then(() => true).catch((error) => {
+  return Promise.resolve(result).then(() => {
+    const ok = !audio.paused
+    setPlaybackState(ok)
+    return ok ? { ok: true } : { ok: false, error: new Error('The audio element remained paused.') }
+  }).catch((error) => {
     setPlaybackState(false)
     if (error?.name !== 'NotAllowedError') logLifecycle('audio-play-rejected', { name: error?.name || 'Error' })
-    return false
+    return { ok: false, error }
   })
 }
 
-const setSource = (song, index, { shouldPlay = true, position = 0, retry = false } = {}) => {
+const requestPlay = () => requestPlayWithResult().then((result) => result.ok)
+
+const setSource = (song, index, { shouldPlay = true, position = 0, retry = false, handoff = false } = {}) => {
   if (!audio || !song) return
   currentIndex = index
   metadataPending = true
+  handoffSourcePending = Boolean(handoff)
   if (!retry) {
     retryCount = 0
     failureHandled = false
@@ -265,6 +272,7 @@ const setSource = (song, index, { shouldPlay = true, position = 0, retry = false
   }
   if (!source) {
     metadataPending = false
+    handoffSourcePending = false
     setPlaybackState(false)
     onTrackChanged(song, index)
     return
@@ -484,6 +492,7 @@ export const togglePlay = () => {
 }
 
 export const playNow = () => play()
+export const playNowWithResult = () => requestPlayWithResult()
 
 export const setOptions = (options = {}) => {
   if ('shuffle' in options) shuffle = Boolean(options.shuffle)
@@ -544,9 +553,15 @@ if (audio) {
   audio.addEventListener('error', () => {
     onStateChange(getState())
     onError({ currentTarget: audio })
+    if (handoffSourcePending) {
+      handoffSourcePending = false
+      return
+    }
     retryOrSkip(`error:${audio.error?.code || 0}`)
   })
-  audio.addEventListener('stalled', () => retryOrSkip('stalled'))
+  audio.addEventListener('stalled', () => {
+    if (!handoffSourcePending) retryOrSkip('stalled')
+  })
   audio.addEventListener('timeupdate', () => {
     const position = Number(audio.currentTime) || 0
     const duration = Number(audio.duration) || 0
@@ -569,6 +584,7 @@ if (audio) {
   })
   audio.addEventListener('loadedmetadata', () => {
     metadataPending = false
+    handoffSourcePending = false
     if (restorePending) {
       audio.currentTime = Math.max(0, Math.min(pendingPosition, Number(audio.duration) || pendingPosition))
       restorePending = false
