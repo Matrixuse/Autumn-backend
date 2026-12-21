@@ -1,11 +1,12 @@
 import { App } from '../../../app.js'
 import { AuthError } from '#modules/auth/services'
-import { ConnectController, getConnectDeviceStatus, isAllowedHandoffTransition } from '#modules/connect/controllers'
-import { getDatabase } from '#common/database'
-import { describe, expect, it, vi } from 'vitest'
+import { ConnectController, getConnectDeviceStatus, isAllowedHandoffTransition, preservePlaybackIntent } from '#modules/connect/controllers'
+import { getDatabase, getMongoClient } from '#common/database'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('#common/database', () => ({
-  getDatabase: vi.fn()
+  getDatabase: vi.fn(),
+  getMongoClient: vi.fn()
 }))
 
 const mockDeviceRecord = {
@@ -20,16 +21,26 @@ const mockDeviceRecord = {
   allowReceiving: true
 }
 
-const mockDatabase = {
-  collection: vi.fn(() => {
-    const collection = {
-      findOne: vi.fn().mockImplementation(() => Promise.resolve(mockDeviceRecord)),
-      updateOne: vi.fn().mockResolvedValue({ matchedCount: 0, upsertedCount: 1 }),
-      find: vi.fn().mockReturnValue({ sort: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) }) })
-    }
-    return collection
-  })
+const mockCollection = {
+  findOne: vi.fn().mockResolvedValue(mockDeviceRecord),
+  findOneAndUpdate: vi.fn().mockResolvedValue(null),
+  insertOne: vi.fn().mockResolvedValue({ insertedId: 'handoff-id' }),
+  updateOne: vi.fn().mockResolvedValue({ matchedCount: 0, upsertedCount: 1 }),
+  find: vi.fn().mockReturnValue({ sort: vi.fn().mockReturnValue({ toArray: vi.fn().mockResolvedValue([]) }) })
 }
+
+const mockDatabase = {
+  collection: vi.fn(() => mockCollection)
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  vi.mocked(getMongoClient).mockReset()
+  mockDatabase.collection.mockReturnValue(mockCollection)
+  mockCollection.findOne.mockResolvedValue(mockDeviceRecord)
+  mockCollection.findOneAndUpdate.mockResolvedValue(null)
+  mockCollection.updateOne.mockResolvedValue({ matchedCount: 0, upsertedCount: 1 })
+})
 
 const createApp = (authenticated = false) => {
   const authService = {
@@ -86,5 +97,263 @@ describe('ConnectController', () => {
     expect(isAllowedHandoffTransition('started', 'COMMITTED')).toBe(true)
     expect(isAllowedHandoffTransition('started', 'TARGET_READY')).toBe(false)
     expect(isAllowedHandoffTransition('accept', 'COMMITTED')).toBe(false)
+  })
+
+  it('accepts duplicate manual or automatic acceptance after the first request wins', async () => {
+    const pending = {
+      _id: 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58',
+      sourceDeviceId: 'mobile-device-12345678',
+      targetDeviceId: 'web-device-12345678',
+      state: 'PENDING',
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    const accepted = { ...pending, state: 'ACCEPTED', acceptedAt: new Date() }
+    mockCollection.findOne
+      .mockResolvedValueOnce(pending)
+      .mockResolvedValueOnce({ ...mockDeviceRecord, deviceId: pending.targetDeviceId })
+      .mockResolvedValueOnce(accepted)
+    mockCollection.findOneAndUpdate.mockResolvedValue(null)
+
+    const { app } = createApp(true)
+    const response = await app.request(`/api/connect/handoffs/${pending._id}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({ deviceId: pending.targetDeviceId, action: 'accept' })
+    })
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.state).toBe('ACCEPTED')
+    expect(mockCollection.findOneAndUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not accept a cancelled handoff again', async () => {
+    const cancelled = {
+      _id: 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58',
+      sourceDeviceId: 'mobile-device-12345678',
+      targetDeviceId: 'web-device-12345678',
+      state: 'CANCELLED',
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    mockCollection.findOne
+      .mockResolvedValueOnce(cancelled)
+      .mockResolvedValueOnce({ ...mockDeviceRecord, deviceId: cancelled.targetDeviceId })
+
+    const { app } = createApp(true)
+    const response = await app.request(`/api/connect/handoffs/${cancelled._id}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({ deviceId: cancelled.targetDeviceId, action: 'accept' })
+    })
+
+    expect(response.status).toBe(409)
+    expect(mockCollection.findOneAndUpdate).not.toHaveBeenCalled()
+  })
+
+  it('rejects periodic session writes while a handoff owns the playback revision', async () => {
+    const activeHandoff = {
+      _id: 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58',
+      sourceDeviceId: 'mobile-device-12345678',
+      targetDeviceId: 'web-device-12345678',
+      state: 'TARGET_READY',
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    const session = {
+      ownerDeviceId: activeHandoff.sourceDeviceId,
+      revision: 5,
+      activeHandoffId: activeHandoff._id,
+      snapshot: { isPlaying: true }
+    }
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string; state?: unknown }) => {
+      if (filter.deviceId) return Promise.resolve({ ...mockDeviceRecord, deviceId: filter.deviceId })
+      if (filter.state) return Promise.resolve(activeHandoff)
+      return Promise.resolve(session)
+    })
+
+    const { app } = createApp(true)
+    const response = await app.request('/api/connect/session', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({
+        deviceId: activeHandoff.sourceDeviceId,
+        claim: true,
+        snapshot: {
+          sessionId: 'session-1',
+          revision: 5,
+          track: { id: 'song-1' },
+          positionMs: 28_000,
+          isPlaying: true,
+          queue: [{ id: 'song-1' }],
+          currentIndex: 0,
+          shuffle: false,
+          repeat: false,
+          autoplay: true
+        }
+      })
+    })
+
+    expect(response.status).toBe(409)
+    expect(mockCollection.updateOne).not.toHaveBeenCalled()
+  })
+
+  it('commits the final position without replacing the original playback intent', async () => {
+    const handoffId = 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58'
+    const sourceDeviceId = 'mobile-device-12345678'
+    const originalSnapshot = {
+      sessionId: 'session-1',
+      revision: 4,
+      track: { id: 'song-1', title: 'Chahun Main Ya Naa' },
+      positionMs: 12_000,
+      isPlaying: true,
+      queue: [{ id: 'song-1', title: 'Chahun Main Ya Naa' }],
+      currentIndex: 0,
+      shuffle: false,
+      repeat: false,
+      autoplay: true
+    }
+    const handoff = {
+      _id: handoffId,
+      sourceDeviceId,
+      targetDeviceId: 'web-device-12345678',
+      baseRevision: 4,
+      state: 'TARGET_READY',
+      snapshot: originalSnapshot,
+      playbackIntent: true,
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string }) => Promise.resolve(
+      filter.deviceId ? { ...mockDeviceRecord, deviceId: filter.deviceId } : handoff
+    ))
+    mockCollection.updateOne.mockResolvedValue({ matchedCount: 1, upsertedCount: 0 })
+    mockCollection.findOneAndUpdate.mockImplementation((_filter, update) => Promise.resolve({
+      ...handoff,
+      ...update.$set
+    }))
+    vi.mocked(getMongoClient).mockResolvedValue({
+      startSession: () => ({
+        withTransaction: (operation: () => Promise<unknown>) => operation(),
+        endSession: () => Promise.resolve()
+      })
+    } as never)
+
+    const finalSnapshot = { ...originalSnapshot, positionMs: 28_000, isPlaying: false }
+    const { app } = createApp(true)
+    const response = await app.request(`/api/connect/handoffs/${handoffId}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({ deviceId: sourceDeviceId, action: 'source-paused', snapshot: finalSnapshot })
+    })
+
+    expect(response.status).toBe(200)
+    const result = (await response.json()).data
+    expect(result.state).toBe('COMMITTED')
+    expect(result.snapshot.positionMs).toBe(28_000)
+    expect(result.snapshot.isPlaying).toBe(true)
+    expect(result.playbackIntent).toBe(true)
+    expect(result.sourcePausedAt).toBeDefined()
+  })
+
+  it('preserves a paused source intent while retaining the final seek position', () => {
+    const snapshot = {
+      sessionId: 'session-1',
+      revision: 4,
+      track: { id: 'song-1' },
+      positionMs: 12_000,
+      isPlaying: false,
+      queue: [{ id: 'song-1' }],
+      currentIndex: 0,
+      shuffle: false,
+      repeat: false,
+      autoplay: true
+    }
+
+    const finalSnapshot = preservePlaybackIntent(snapshot, { ...snapshot, positionMs: 28_000, isPlaying: true })
+
+    expect(finalSnapshot.positionMs).toBe(28_000)
+    expect(finalSnapshot.isPlaying).toBe(false)
+  })
+
+  it('restores the source owner and final snapshot when destination start fails', async () => {
+    const handoffId = 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58'
+    const sourceDeviceId = 'mobile-device-12345678'
+    const targetDeviceId = 'web-device-12345678'
+    const snapshot = {
+      sessionId: 'session-1',
+      revision: 5,
+      track: { id: 'song-1' },
+      positionMs: 28_000,
+      isPlaying: true,
+      queue: [{ id: 'song-1' }],
+      currentIndex: 0,
+      shuffle: false,
+      repeat: false,
+      autoplay: true
+    }
+    const handoff = {
+      _id: handoffId,
+      sourceDeviceId,
+      targetDeviceId,
+      baseRevision: 4,
+      state: 'COMMITTED',
+      snapshot,
+      playbackIntent: true,
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string }) => Promise.resolve(
+      filter.deviceId ? { ...mockDeviceRecord, deviceId: filter.deviceId } : handoff
+    ))
+    mockCollection.updateOne.mockResolvedValue({ matchedCount: 1, upsertedCount: 0 })
+    mockCollection.findOneAndUpdate.mockImplementation((_filter, update) => Promise.resolve({
+      ...handoff,
+      ...update.$set
+    }))
+    vi.mocked(getMongoClient).mockResolvedValue({
+      startSession: () => ({
+        withTransaction: (operation: () => Promise<unknown>) => operation(),
+        endSession: () => Promise.resolve()
+      })
+    } as never)
+
+    const { app } = createApp(true)
+    const response = await app.request(`/api/connect/handoffs/${handoffId}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({ deviceId: targetDeviceId, action: 'failed', failureReason: 'PLAYBACK_START_FAILED' })
+    })
+
+    expect(response.status).toBe(200)
+    const result = (await response.json()).data
+    expect(result.state).toBe('FAILED')
+    expect(result.ownerRestored).toBe(true)
+    expect(mockCollection.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerDeviceId: targetDeviceId, revision: 5 }),
+      expect.objectContaining({
+        $set: expect.objectContaining({
+          ownerDeviceId: sourceDeviceId,
+          revision: 6,
+          snapshot: expect.objectContaining({ positionMs: 28_000, isPlaying: true })
+        }),
+        $unset: { activeHandoffId: '' }
+      }),
+      expect.objectContaining({ session: expect.anything() })
+    )
+  })
+
+  it('returns accepted outgoing handoffs from the source polling endpoint', async () => {
+    const accepted = {
+      _id: 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58',
+      sourceDeviceId: 'mobile-device-12345678',
+      targetDeviceId: 'web-device-12345678',
+      state: 'ACCEPTED',
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    mockCollection.findOne.mockResolvedValue(accepted)
+
+    const { app } = createApp(true)
+    const response = await app.request('/api/connect/handoffs/active?deviceId=mobile-device-12345678', {
+      headers: { Authorization: 'Bearer valid-session' }
+    })
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.state).toBe('ACCEPTED')
   })
 })
