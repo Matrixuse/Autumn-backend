@@ -195,6 +195,206 @@ describe('ConnectController', () => {
     expect(mockCollection.updateOne).not.toHaveBeenCalled()
   })
 
+  it('does not assign ownership to a paused initial playback snapshot', async () => {
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string }) => Promise.resolve(
+      filter.deviceId ? mockDeviceRecord : null
+    ))
+
+    const { app } = createApp(true)
+    const response = await app.request('/api/connect/session', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({
+        deviceId: mockDeviceRecord.deviceId,
+        claim: true,
+        snapshot: {
+          sessionId: 'session-1',
+          revision: 1,
+          track: { id: 'song-1' },
+          positionMs: 0,
+          isPlaying: false,
+          queue: [{ id: 'song-1' }],
+          currentIndex: 0,
+          shuffle: false,
+          repeat: false,
+          autoplay: false
+        }
+      })
+    })
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({ success: false, code: 'PAUSED_PLAYBACK_CANNOT_CLAIM' })
+    expect(mockCollection.insertOne).not.toHaveBeenCalled()
+  })
+
+  it('stores the complete playback queue without truncating entries', async () => {
+    const queue = Array.from({ length: 501 }, (_, index) => ({ id: `song-${index}` }))
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string }) => Promise.resolve(
+      filter.deviceId ? mockDeviceRecord : null
+    ))
+
+    const { app } = createApp(true)
+    const response = await app.request('/api/connect/session', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({
+        deviceId: mockDeviceRecord.deviceId,
+        claim: true,
+        snapshot: {
+          sessionId: 'session-1',
+          revision: 1,
+          track: queue[0],
+          positionMs: 0,
+          isPlaying: true,
+          queue,
+          currentIndex: 0,
+          shuffle: false,
+          repeat: false,
+          autoplay: true
+        }
+      })
+    })
+
+    expect(response.status).toBe(200)
+    expect(mockCollection.insertOne).toHaveBeenCalledWith(expect.objectContaining({
+      snapshot: expect.objectContaining({ queue })
+    }))
+  })
+
+  it('reconciles an expired handoff lock before creating a new handoff', async () => {
+    const sourceDeviceId = 'mobile-device-12345678'
+    const targetDeviceId = 'web-device-12345678'
+    const session = {
+      ownerDeviceId: sourceDeviceId,
+      sessionId: 'session-1',
+      revision: 9474,
+      activeHandoffId: 'expired-handoff-id',
+      snapshot: {
+        sessionId: 'session-1',
+        revision: 9474,
+        track: { id: 'song-1', title: 'Brown Rang' },
+        positionMs: 28_000,
+        isPlaying: true,
+        queue: [{ id: 'song-1' }],
+        currentIndex: 0,
+        shuffle: false,
+        repeat: false,
+        autoplay: true
+      }
+    }
+    const expiredHandoff = {
+      _id: 'expired-handoff-id',
+      sourceDeviceId,
+      targetDeviceId,
+      baseRevision: 9474,
+      state: 'PENDING',
+      snapshot: session.snapshot,
+      expiresAt: new Date(Date.now() - 1_000)
+    }
+    let sessionReads = 0
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string; sourceDeviceId?: string; state?: unknown; _id?: string }) => {
+      if (filter.deviceId) return Promise.resolve({ ...mockDeviceRecord, deviceId: filter.deviceId })
+      if (filter.sourceDeviceId) return Promise.resolve(null)
+      if (filter._id === expiredHandoff._id) return Promise.resolve(expiredHandoff)
+      if (filter.state) return Promise.resolve(null)
+      sessionReads += 1
+      if (sessionReads < 3) return Promise.resolve(session)
+      const reconciledSession = { ...session }
+      Reflect.deleteProperty(reconciledSession, 'activeHandoffId')
+      return Promise.resolve(reconciledSession)
+    })
+    mockCollection.updateOne.mockResolvedValue({ matchedCount: 1, upsertedCount: 0 })
+    vi.mocked(getMongoClient).mockResolvedValue({
+      startSession: () => ({
+        withTransaction: (operation: () => Promise<unknown>) => operation(),
+        endSession: () => Promise.resolve()
+      })
+    } as never)
+
+    const { app } = createApp(true)
+    const response = await app.request('/api/connect/handoffs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({ sourceDeviceId, targetDeviceId })
+    })
+
+    expect(response.status).toBe(201)
+    expect(mockCollection.insertOne).toHaveBeenCalledOnce()
+    expect(mockCollection.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerDeviceId: sourceDeviceId, activeHandoffId: { $exists: false } }),
+      expect.objectContaining({ $set: expect.objectContaining({ activeHandoffId: expect.any(String) }) }),
+      expect.objectContaining({ session: expect.anything() })
+    )
+  })
+
+  it('returns fresh conflict details when the atomic session lock no longer matches', async () => {
+    const sourceDeviceId = 'mobile-device-12345678'
+    const targetDeviceId = 'web-device-12345678'
+    const session = {
+      ownerDeviceId: sourceDeviceId,
+      sessionId: 'session-1',
+      revision: 9474,
+      snapshot: {
+        sessionId: 'session-1',
+        revision: 9474,
+        track: { id: 'song-1' },
+        positionMs: 28_000,
+        isPlaying: true,
+        queue: [{ id: 'song-1' }],
+        currentIndex: 0,
+        shuffle: false,
+        repeat: false,
+        autoplay: true
+      }
+    }
+    const concurrentHandoff = {
+      _id: 'another-handoff-id',
+      sourceDeviceId: 'other-source-123456',
+      targetDeviceId: 'other-target-123456',
+      state: 'PENDING',
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    const concurrentSession = { ...session, revision: 9475, activeHandoffId: concurrentHandoff._id }
+    let sessionReads = 0
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string; sourceDeviceId?: string; state?: unknown; _id?: string }) => {
+      if (filter.deviceId) return Promise.resolve({ ...mockDeviceRecord, deviceId: filter.deviceId })
+      if (filter.sourceDeviceId) return Promise.resolve(null)
+      if (filter._id === concurrentHandoff._id) return Promise.resolve(concurrentHandoff)
+      if (filter.state) return Promise.resolve(null)
+      sessionReads += 1
+      return Promise.resolve(sessionReads < 3 ? session : concurrentSession)
+    })
+    mockCollection.updateOne.mockResolvedValue({ matchedCount: 0, modifiedCount: 0, upsertedCount: 0 })
+    vi.mocked(getMongoClient).mockResolvedValue({
+      startSession: () => ({
+        withTransaction: (operation: () => Promise<unknown>) => operation(),
+        endSession: () => Promise.resolve()
+      })
+    } as never)
+
+    const { app } = createApp(true)
+    const response = await app.request('/api/connect/handoffs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({ sourceDeviceId, targetDeviceId })
+    })
+
+    expect(response.status).toBe(409)
+    expect(await response.json()).toMatchObject({
+      success: false,
+      code: 'ACTIVE_HANDOFF',
+      details: {
+        transactionRevision: 9474,
+        currentRevision: 9475,
+        currentOwnerDeviceId: sourceDeviceId,
+        activeHandoffId: concurrentHandoff._id,
+        activeHandoffState: 'PENDING',
+        matchedCount: 0,
+        modifiedCount: 0
+      }
+    })
+  })
+
   it('commits the final position without replacing the original playback intent', async () => {
     const handoffId = 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58'
     const sourceDeviceId = 'mobile-device-12345678'
@@ -250,6 +450,11 @@ describe('ConnectController', () => {
     expect(result.snapshot.isPlaying).toBe(true)
     expect(result.playbackIntent).toBe(true)
     expect(result.sourcePausedAt).toBeDefined()
+    expect(mockCollection.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerDeviceId: sourceDeviceId, revision: 4 }),
+      expect.objectContaining({ $set: expect.objectContaining({ ownerDeviceId: sourceDeviceId, revision: 5 }) }),
+      expect.objectContaining({ session: expect.anything() })
+    )
   })
 
   it('preserves a paused source intent while retaining the final seek position', () => {
@@ -270,6 +475,64 @@ describe('ConnectController', () => {
 
     expect(finalSnapshot.positionMs).toBe(28_000)
     expect(finalSnapshot.isPlaying).toBe(false)
+  })
+
+  it('assigns ownership to the destination only after the started acknowledgement', async () => {
+    const handoffId = 'e882c8d6-4aa3-4f4e-9205-c64ff382bc58'
+    const sourceDeviceId = 'mobile-device-12345678'
+    const targetDeviceId = 'web-device-12345678'
+    const handoff = {
+      _id: handoffId,
+      sourceDeviceId,
+      targetDeviceId,
+      baseRevision: 4,
+      state: 'COMMITTED',
+      snapshot: {
+        sessionId: 'session-1',
+        revision: 5,
+        track: { id: 'song-1' },
+        positionMs: 28_000,
+        isPlaying: true,
+        queue: [{ id: 'song-1' }],
+        currentIndex: 0,
+        shuffle: false,
+        repeat: false,
+        autoplay: true
+      },
+      expiresAt: new Date(Date.now() + 60_000)
+    }
+    mockCollection.findOne.mockImplementation((filter: { deviceId?: string }) => Promise.resolve(
+      filter.deviceId ? { ...mockDeviceRecord, deviceId: filter.deviceId } : handoff
+    ))
+    mockCollection.updateOne.mockResolvedValue({ matchedCount: 1, upsertedCount: 0 })
+    mockCollection.findOneAndUpdate.mockImplementation((_filter, update) => Promise.resolve({
+      ...handoff,
+      ...update.$set
+    }))
+    vi.mocked(getMongoClient).mockResolvedValue({
+      startSession: () => ({
+        withTransaction: (operation: () => Promise<unknown>) => operation(),
+        endSession: () => Promise.resolve()
+      })
+    } as never)
+
+    const { app } = createApp(true)
+    const response = await app.request(`/api/connect/handoffs/${handoffId}/action`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-session' },
+      body: JSON.stringify({ deviceId: targetDeviceId, action: 'started' })
+    })
+
+    expect(response.status).toBe(200)
+    expect((await response.json()).data.state).toBe('STARTED')
+    expect(mockCollection.updateOne).toHaveBeenCalledWith(
+      expect.objectContaining({ ownerDeviceId: sourceDeviceId, revision: 5, activeHandoffId: handoffId }),
+      expect.objectContaining({
+        $set: expect.objectContaining({ ownerDeviceId: targetDeviceId, revision: 6, snapshot: expect.objectContaining({ revision: 6 }) }),
+        $unset: { activeHandoffId: '' }
+      }),
+      expect.objectContaining({ session: expect.anything() })
+    )
   })
 
   it('restores the source owner and final snapshot when destination start fails', async () => {
@@ -325,10 +588,9 @@ describe('ConnectController', () => {
     expect(result.state).toBe('FAILED')
     expect(result.ownerRestored).toBe(true)
     expect(mockCollection.updateOne).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerDeviceId: targetDeviceId, revision: 5 }),
+      expect.objectContaining({ ownerDeviceId: sourceDeviceId, revision: 5, activeHandoffId: handoffId }),
       expect.objectContaining({
         $set: expect.objectContaining({
-          ownerDeviceId: sourceDeviceId,
           revision: 6,
           snapshot: expect.objectContaining({ positionMs: 28_000, isPlaying: true })
         }),

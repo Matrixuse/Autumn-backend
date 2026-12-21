@@ -34,11 +34,13 @@ const snapshotModel = z.object({
   track: trackModel.nullable(),
   positionMs: z.number().int().min(0).max(86_400_000),
   isPlaying: z.boolean(),
-  queue: z.array(trackModel).max(500),
-  currentIndex: z.number().int().min(-1).max(500),
+  queue: z.array(trackModel),
+  currentIndex: z.number().int().min(-1),
   shuffle: z.boolean(),
   repeat: z.union([z.boolean(), z.string()]),
-  autoplay: z.boolean()
+  autoplay: z.boolean(),
+  source: z.string().max(128).optional(),
+  playbackSource: z.string().max(128).optional()
 })
 const handoffIdModel = z.string().uuid()
 
@@ -156,22 +158,64 @@ export class ConnectController implements Routes {
     const affected = await handoffs.find({
       userId,
       $or: [{ sourceDeviceId: deviceId }, { targetDeviceId: deviceId }],
-      state: { $in: ['PENDING', 'ACCEPTED', 'TARGET_READY'] }
+      state: { $in: ['PENDING', 'ACCEPTED', 'TARGET_READY', 'COMMITTED'] }
     }).toArray()
 
     for (const handoff of affected) {
-      const playback = await database.collection<{ ownerDeviceId: string }>('connect_sessions').findOne({ userId })
-      const ownerRestored = playback?.ownerDeviceId === handoff.sourceDeviceId
-      const cancelled = await handoffs.findOneAndUpdate(
-        { _id: handoff._id, state: handoff.state },
-        { $set: { state: 'CANCELLED', updatedAt: now, error, ownerRestored } },
-        { returnDocument: 'after' }
-      )
+      const transaction = (await getMongoClient()).startSession()
+      let cancelled: Handoff | null = null
+      let ownerRestored = false
+      try {
+        await transaction.withTransaction(async () => {
+          const current = await handoffs.findOne({ _id: handoff._id, userId, state: handoff.state }, { session: transaction })
+          if (!current) return
+          const sessions = database.collection<{ ownerDeviceId: string; revision: number; activeHandoffId?: string }>('connect_sessions')
+          const playback = await sessions.findOne({ userId }, { session: transaction })
+          if (
+            current.state === 'COMMITTED' &&
+            playback?.ownerDeviceId === current.targetDeviceId &&
+            playback.revision === current.baseRevision + 1
+          ) {
+            const restoredRevision = playback.revision + 1
+            const rollback = await sessions.updateOne(
+              {
+                userId,
+                ownerDeviceId: current.targetDeviceId,
+                revision: playback.revision,
+                $or: [{ activeHandoffId: current._id }, { activeHandoffId: { $exists: false } }]
+              },
+              {
+                $set: {
+                  ownerDeviceId: current.sourceDeviceId,
+                  revision: restoredRevision,
+                  snapshot: {
+                    ...current.snapshot,
+                    isPlaying: current.playbackIntent ?? current.snapshot.isPlaying,
+                    revision: restoredRevision
+                  },
+                  updatedAt: now
+                },
+                $unset: { activeHandoffId: '' }
+              },
+              { session: transaction }
+            )
+            ownerRestored = rollback.matchedCount > 0
+          } else ownerRestored = playback?.ownerDeviceId === current.sourceDeviceId
+          await sessions.updateOne(
+            { userId, activeHandoffId: current._id },
+            { $unset: { activeHandoffId: '' } },
+            { session: transaction }
+          )
+          cancelled = await handoffs.findOneAndUpdate(
+            { _id: current._id, userId, state: current.state },
+            { $set: { state: 'CANCELLED', updatedAt: now, error, ownerRestored } },
+            { session: transaction, returnDocument: 'after' }
+          )
+        })
+      } finally {
+        await transaction.endSession()
+      }
       if (!cancelled) continue
-      await database.collection('connect_sessions').updateOne(
-        { userId, activeHandoffId: handoff._id },
-        { $unset: { activeHandoffId: '' } }
-      )
       logHandoffTransition(cancelled, 'device-cancelled', handoff.state, 'CANCELLED', error)
     }
   }
@@ -295,15 +339,56 @@ export class ConnectController implements Routes {
         state: { $in: activeHandoffStates },
         expiresAt: { $gt: new Date() }
       })
-      if (activeHandoff || current?.activeHandoffId) {
-        return ctx.json({ success: false, message: 'Playback is locked while a handoff is in progress' }, 409)
+      if (activeHandoff) {
+        return ctx.json({
+          success: false,
+          message: 'Playback is locked while a handoff is in progress',
+          code: 'HANDOFF_IN_PROGRESS',
+          details: { handoffId: activeHandoff._id, state: activeHandoff.state }
+        }, 409)
       }
-      if (current && current.ownerDeviceId !== input.data.deviceId && !input.data.claim) {
+      if (current?.activeHandoffId) {
+        return ctx.json({
+          success: false,
+          message: 'Playback is locked by an unreconciled handoff',
+          code: 'STALE_HANDOFF_LOCK',
+          details: { handoffId: current.activeHandoffId }
+        }, 409)
+      }
+      if (current && current.ownerDeviceId !== input.data.deviceId) {
+        if (!input.data.claim) {
+          return ctx.json({
+            success: false,
+            message: 'An explicit local playback claim is required to change ownership',
+            code: 'OWNERSHIP_CLAIM_REQUIRED',
+            details: { ownerDeviceId: current.ownerDeviceId, revision: current.revision }
+          }, 409)
+        }
         const ownerDevice = await database.collection<Device>('connect_devices').findOne({ userId, deviceId: current.ownerDeviceId })
         const ownerStatus = ownerDevice ? getConnectDeviceStatus(ownerDevice.lastSeenAt) : 'offline'
-        if (ownerStatus === 'online' && current.snapshot?.isPlaying) {
-          return ctx.json({ success: false, message: 'Playback is owned by another device' }, 409)
+        if (!input.data.snapshot.isPlaying) {
+          return ctx.json({
+            success: false,
+            message: 'A paused remote snapshot cannot claim playback ownership',
+            code: 'PAUSED_PLAYBACK_CANNOT_CLAIM',
+            details: { ownerDeviceId: current.ownerDeviceId, revision: current.revision }
+          }, 409)
         }
+        if (ownerStatus === 'online' && current.snapshot?.isPlaying) {
+          return ctx.json({
+            success: false,
+            message: 'Playback is owned by another active device',
+            code: 'PLAYBACK_OWNED_BY_ACTIVE_DEVICE',
+            details: { ownerDeviceId: current.ownerDeviceId, revision: current.revision }
+          }, 409)
+        }
+      }
+      if (!current && input.data.snapshot.track && !input.data.snapshot.isPlaying) {
+        return ctx.json({
+          success: false,
+          message: 'A paused remote snapshot cannot establish playback ownership',
+          code: 'PAUSED_PLAYBACK_CANNOT_CLAIM'
+        }, 409)
       }
       const revision = (current?.revision ?? -1) + 1
       const snapshot = { ...input.data.snapshot, revision }
@@ -312,13 +397,23 @@ export class ConnectController implements Routes {
           { userId, ownerDeviceId: current.ownerDeviceId, revision: current.revision, activeHandoffId: { $exists: false } },
           { $set: { ownerDeviceId: input.data.deviceId, sessionId: input.data.snapshot.sessionId, revision, snapshot, updatedAt: new Date() } }
         )
-        if (!result.matchedCount) return ctx.json({ success: false, message: 'Playback changed on another device' }, 409)
+        if (!result.matchedCount) return ctx.json({
+          success: false,
+          message: 'Playback changed on another device',
+          code: 'PLAYBACK_REVISION_CHANGED',
+          details: { expectedRevision: current.revision }
+        }, 409)
       } else {
         try {
           await sessions.insertOne({ userId, ownerDeviceId: input.data.deviceId, sessionId: input.data.snapshot.sessionId, revision, snapshot, createdAt: new Date(), updatedAt: new Date() })
         } catch (error) {
           if (typeof error === 'object' && error !== null && 'code' in error && error.code === 11000) {
-            return ctx.json({ success: false, message: 'Playback changed on another device' }, 409)
+            return ctx.json({
+              success: false,
+              message: 'Playback changed on another device',
+              code: 'PLAYBACK_REVISION_CHANGED',
+              details: { expectedRevision: null }
+            }, 409)
           }
           throw error
         }
@@ -339,8 +434,17 @@ export class ConnectController implements Routes {
         database.collection<{ ownerDeviceId: string; revision: number; snapshot: Snapshot }>('connect_sessions').findOne({ userId })
       ])
       if (source?.deviceId === target?.deviceId) return ctx.json({ success: false, message: 'Choose another device' }, 400)
-      if (!source || !target || getConnectDeviceStatus(target.lastSeenAt) !== 'online') return ctx.json({ success: false, message: 'Target device is not eligible to receive playback' }, 409)
-      if (!session || !session.snapshot?.track) return ctx.json({ success: false, message: 'There is no transferable playback session on this device' }, 409)
+      if (!source || !target || getConnectDeviceStatus(target.lastSeenAt) !== 'online') {
+        return ctx.json({
+          success: false,
+          message: 'Target device is not eligible to receive playback',
+          code: 'DEVICE_UNAVAILABLE',
+          details: { sourceDeviceId: input.data.sourceDeviceId, targetDeviceId: input.data.targetDeviceId }
+        }, 409)
+      }
+      if (!session || !session.snapshot?.track) {
+        return ctx.json({ success: false, message: 'There is no transferable playback session on this device', code: 'NO_TRANSFERABLE_PLAYBACK' }, 409)
+      }
       const handoffs = database.collection<Handoff>('connect_handoffs')
       const activeFilter = { userId, sourceDeviceId: source.deviceId, targetDeviceId: target.deviceId, state: { $in: activeHandoffStates }, expiresAt: { $gt: new Date() } }
       const existing = await handoffs.findOne(activeFilter)
@@ -348,20 +452,124 @@ export class ConnectController implements Routes {
       const now = new Date()
       const mongoSession = (await getMongoClient()).startSession()
       let outcome: { handoff: Handoff; created: boolean } | undefined
+      let lockConflict: { reason: string; details: Record<string, unknown> } | undefined
+      let lockOperationId: string | undefined
       try {
         outcome = await mongoSession.withTransaction(async () => {
           const currentHandoff = await handoffs.findOne({
             userId,
-            sourceDeviceId: source.deviceId,
-            targetDeviceId: target.deviceId,
             state: { $in: activeHandoffStates },
             expiresAt: { $gt: new Date() }
           }, { session: mongoSession })
-          if (currentHandoff) return { handoff: currentHandoff, created: false }
+          if (currentHandoff) {
+            if (currentHandoff.sourceDeviceId === source.deviceId && currentHandoff.targetDeviceId === target.deviceId) {
+              return { handoff: currentHandoff, created: false }
+            }
+            lockConflict = {
+              reason: 'ACTIVE_HANDOFF',
+              details: {
+                activeHandoffId: currentHandoff._id,
+                activeHandoffState: currentHandoff.state,
+                activeHandoffExpiresAt: currentHandoff.expiresAt.toISOString(),
+                sourceDeviceId: currentHandoff.sourceDeviceId,
+                destinationDeviceId: currentHandoff.targetDeviceId
+              }
+            }
+            throw new Error('Another playback handoff is already active')
+          }
 
-          const currentSession = await database.collection<{ userId: ObjectId; ownerDeviceId: string; revision: number; snapshot?: Snapshot; activeHandoffId?: string }>('connect_sessions')
-            .findOne({ userId }, { session: mongoSession })
+          const sessions = database.collection<{
+            userId: ObjectId
+            ownerDeviceId: string
+            revision: number
+            snapshot?: Snapshot
+            sessionId?: string
+            activeHandoffId?: string
+          }>('connect_sessions')
+          let currentSession = await sessions.findOne({ userId }, { session: mongoSession })
+          if (currentSession?.activeHandoffId) {
+            const staleHandoff = await handoffs.findOne({ _id: currentSession.activeHandoffId, userId }, { session: mongoSession })
+            const staleExpired = !staleHandoff || !activeHandoffStates.includes(staleHandoff.state) || staleHandoff.expiresAt <= new Date()
+            if (!staleExpired && staleHandoff) {
+              lockConflict = {
+                reason: 'ACTIVE_HANDOFF',
+                details: {
+                  activeHandoffId: staleHandoff._id,
+                  activeHandoffState: staleHandoff.state,
+                  activeHandoffExpiresAt: staleHandoff.expiresAt.toISOString(),
+                  sourceDeviceId: staleHandoff.sourceDeviceId,
+                  destinationDeviceId: staleHandoff.targetDeviceId
+                }
+              }
+              throw new Error('Another playback handoff is already active')
+            }
+
+            let ownerRestored = currentSession.ownerDeviceId === staleHandoff?.sourceDeviceId
+            if (
+              staleHandoff?.state === 'COMMITTED' &&
+              currentSession.ownerDeviceId === staleHandoff.targetDeviceId &&
+              currentSession.revision === staleHandoff.baseRevision + 1
+            ) {
+              const restoredRevision = currentSession.revision + 1
+              const rollback = await sessions.updateOne(
+                {
+                  userId,
+                  ownerDeviceId: staleHandoff.targetDeviceId,
+                  revision: currentSession.revision,
+                  activeHandoffId: staleHandoff._id
+                },
+                {
+                  $set: {
+                    ownerDeviceId: staleHandoff.sourceDeviceId,
+                    revision: restoredRevision,
+                    snapshot: {
+                      ...staleHandoff.snapshot,
+                      isPlaying: staleHandoff.playbackIntent ?? staleHandoff.snapshot.isPlaying,
+                      revision: restoredRevision
+                    },
+                    updatedAt: new Date()
+                  },
+                  $unset: { activeHandoffId: '' }
+                },
+                { session: mongoSession }
+              )
+              ownerRestored = rollback.matchedCount > 0
+            }
+            if (staleHandoff && activeHandoffStates.includes(staleHandoff.state) && staleExpired) {
+              const expiredAt = new Date()
+              await handoffs.updateOne(
+                { _id: staleHandoff._id, userId, state: staleHandoff.state },
+                {
+                  $set: {
+                    state: 'EXPIRED',
+                    updatedAt: expiredAt,
+                    failedAt: expiredAt,
+                    failureReason: 'NETWORK_TIMEOUT',
+                    error: 'The request expired before playback was confirmed',
+                    ownerRestored
+                  }
+                },
+                { session: mongoSession }
+              )
+              logHandoffTransition(staleHandoff, 'reconciled-expired', staleHandoff.state, 'EXPIRED')
+            }
+            await sessions.updateOne(
+              { userId, activeHandoffId: currentSession.activeHandoffId },
+              { $unset: { activeHandoffId: '' }, $set: { updatedAt: new Date() } },
+              { session: mongoSession }
+            )
+            currentSession = await sessions.findOne({ userId }, { session: mongoSession })
+          }
           if (!currentSession?.snapshot?.track || currentSession.ownerDeviceId !== source.deviceId) {
+            lockConflict = {
+              reason: 'PLAYBACK_OWNERSHIP_CHANGED',
+              details: {
+                expectedOwnerDeviceId: source.deviceId,
+                currentOwnerDeviceId: currentSession?.ownerDeviceId ?? null,
+                sessionId: currentSession?.sessionId ?? null,
+                currentRevision: currentSession?.revision ?? null
+              }
+            }
             throw new Error('Playback ownership changed; refresh and try again')
           }
 
@@ -378,24 +586,149 @@ export class ConnectController implements Routes {
             updatedAt: now,
             expiresAt: new Date(now.getTime() + 120_000)
           }
+          lockOperationId = handoff._id
+          const referencedHandoff = currentSession.activeHandoffId
+            ? await handoffs.findOne({ _id: currentSession.activeHandoffId, userId }, { session: mongoSession })
+            : null
+          console.info(`[connect-handoff-lock] ${JSON.stringify({
+            operationId: handoff._id,
+            phase: 'before',
+            userId: userId.toHexString(),
+            sessionId: currentSession.sessionId,
+            sourceDeviceId: source.deviceId,
+            destinationDeviceId: target.deviceId,
+            clientExpectedRevision: null,
+            storedRevision: currentSession.revision,
+            storedRevisionType: typeof currentSession.revision,
+            ownerDeviceId: currentSession.ownerDeviceId,
+            activeHandoffId: currentSession.activeHandoffId ?? null,
+            referencedHandoffState: referencedHandoff?.state ?? null,
+            referencedHandoffExpiresAt: referencedHandoff?.expiresAt?.toISOString() ?? null,
+            filter: { ownerDeviceId: source.deviceId, activeHandoffIdAbsent: true, revisionIsNotCompared: true }
+          })}`)
           const locked = await database.collection('connect_sessions').updateOne(
-            { userId, ownerDeviceId: source.deviceId, revision: currentSession.revision, activeHandoffId: { $exists: false } },
+            { userId, ownerDeviceId: source.deviceId, activeHandoffId: { $exists: false } },
             { $set: { activeHandoffId: handoff._id } },
             { session: mongoSession }
           )
-          if (!locked.matchedCount) throw new Error('Playback changed while creating the handoff')
+          if (!locked.matchedCount) {
+            const latestSession = await database.collection<{
+              ownerDeviceId: string
+              revision: number
+              sessionId?: string
+              activeHandoffId?: string
+            }>('connect_sessions').findOne({ userId }, { session: mongoSession })
+            const latestHandoff = latestSession?.activeHandoffId
+              ? await handoffs.findOne({ _id: latestSession.activeHandoffId, userId }, { session: mongoSession })
+              : null
+            const failedConditions = [
+              ...(latestSession?.ownerDeviceId !== source.deviceId ? ['owner_device_mismatch'] : []),
+              ...(latestSession && Object.prototype.hasOwnProperty.call(latestSession, 'activeHandoffId') ? ['active_handoff_id_present'] : [])
+            ]
+            const reason = failedConditions.includes('active_handoff_id_present')
+              ? latestHandoff && activeHandoffStates.includes(latestHandoff.state) && latestHandoff.expiresAt > new Date()
+                ? 'ACTIVE_HANDOFF'
+                : 'STALE_HANDOFF_LOCK'
+              : failedConditions.includes('owner_device_mismatch')
+                ? 'PLAYBACK_OWNERSHIP_CHANGED'
+                : 'SESSION_LOCK_CONFLICT'
+            lockConflict = {
+              reason,
+              details: {
+                failedConditions,
+                clientExpectedRevision: null,
+                transactionRevision: currentSession.revision,
+                transactionRevisionType: typeof currentSession.revision,
+                currentRevision: latestSession?.revision ?? null,
+                currentRevisionType: latestSession ? typeof latestSession.revision : null,
+                revisionChangedDuringOperation: latestSession?.revision !== currentSession.revision,
+                sessionId: latestSession?.sessionId ?? currentSession.sessionId ?? null,
+                currentOwnerDeviceId: latestSession?.ownerDeviceId ?? null,
+                sourceDeviceId: source.deviceId,
+                destinationDeviceId: target.deviceId,
+                activeHandoffId: latestSession?.activeHandoffId ?? null,
+                activeHandoffState: latestHandoff?.state ?? null,
+                activeHandoffExpiresAt: latestHandoff?.expiresAt?.toISOString() ?? null,
+                matchedCount: locked.matchedCount,
+                modifiedCount: locked.modifiedCount
+              }
+            }
+            console.warn(`[connect-handoff-lock] ${JSON.stringify({ operationId: handoff._id, phase: 'after', ...lockConflict })}`)
+            throw new Error('Playback changed while creating the handoff')
+          }
+          console.info(`[connect-handoff-lock] ${JSON.stringify({
+            operationId: handoff._id,
+            phase: 'after',
+            matchedCount: locked.matchedCount,
+            modifiedCount: locked.modifiedCount,
+            storedRevision: currentSession.revision,
+            storedRevisionType: typeof currentSession.revision,
+            activeHandoffId: handoff._id
+          })}`)
           await handoffs.insertOne(handoff, { session: mongoSession })
           return { handoff, created: true }
         })
       } catch (error) {
-        if (error instanceof Error && (error.message === 'Playback ownership changed; refresh and try again' || error.message === 'Playback changed while creating the handoff')) {
-          return ctx.json({ success: false, message: error.message }, 409)
+        if (error instanceof Error && error.message === 'Playback changed while creating the handoff') {
+          const actualSession = await database.collection<{
+            ownerDeviceId: string
+            revision: number
+            sessionId?: string
+            activeHandoffId?: string
+          }>('connect_sessions').findOne({ userId })
+          const actualHandoff = actualSession?.activeHandoffId
+            ? await handoffs.findOne({ _id: actualSession.activeHandoffId, userId })
+            : null
+          const failedConditions = [
+            ...(actualSession?.ownerDeviceId !== source.deviceId ? ['owner_device_mismatch'] : []),
+            ...(actualSession && Object.prototype.hasOwnProperty.call(actualSession, 'activeHandoffId') ? ['active_handoff_id_present'] : [])
+          ]
+          const reason = failedConditions.includes('active_handoff_id_present')
+            ? actualHandoff && activeHandoffStates.includes(actualHandoff.state) && actualHandoff.expiresAt > new Date()
+              ? 'ACTIVE_HANDOFF'
+              : 'STALE_HANDOFF_LOCK'
+            : failedConditions.includes('owner_device_mismatch')
+              ? 'PLAYBACK_OWNERSHIP_CHANGED'
+              : 'SESSION_LOCK_CONFLICT'
+          const transactionRevision = lockConflict?.details.transactionRevision
+          lockConflict = {
+            reason,
+            details: {
+              ...lockConflict?.details,
+              failedConditions,
+              clientExpectedRevision: null,
+              transactionRevision: transactionRevision ?? null,
+              currentRevision: actualSession?.revision ?? null,
+              currentRevisionType: actualSession ? typeof actualSession.revision : null,
+              revisionChangedDuringOperation: actualSession?.revision !== transactionRevision,
+              sessionId: actualSession?.sessionId ?? null,
+              currentOwnerDeviceId: actualSession?.ownerDeviceId ?? null,
+              sourceDeviceId: source.deviceId,
+              destinationDeviceId: target.deviceId,
+              activeHandoffId: actualSession?.activeHandoffId ?? null,
+              activeHandoffState: actualHandoff?.state ?? null,
+              activeHandoffExpiresAt: actualHandoff?.expiresAt?.toISOString() ?? null
+            }
+          }
+          console.warn(`[connect-handoff-lock] ${JSON.stringify({ operationId: lockOperationId, phase: 'after_abort_fresh_read', ...lockConflict })}`)
+        }
+        if (error instanceof Error && (
+          error.message === 'Playback ownership changed; refresh and try again' ||
+          error.message === 'Playback changed while creating the handoff' ||
+          error.message === 'Another playback handoff is already active'
+        )) {
+          return ctx.json({
+            success: false,
+            message: error.message,
+            code: lockConflict?.reason ?? 'PLAYBACK_OWNERSHIP_CHANGED',
+            details: lockConflict?.details
+          }, 409)
         }
         throw error
       } finally {
         await mongoSession.endSession()
       }
-      if (!outcome) return ctx.json({ success: false, message: 'Could not create the playback handoff' }, 409)
+      if (!outcome) return ctx.json({ success: false, message: 'Could not create the playback handoff', code: 'HANDOFF_CREATION_FAILED' }, 409)
       if (outcome.created) logHandoffTransition(outcome.handoff, 'created', null, 'PENDING')
       return ctx.json({ success: true, data: outcome.handoff }, outcome.created ? 201 : 200)
     })
@@ -515,8 +848,17 @@ export class ConnectController implements Routes {
       if (action === 'failed' && !isTarget) return ctx.json({ success: false, message: 'Only the target can report a playback failure' }, 403)
 
       if (action === 'accept') {
-        if (request.state === 'ACCEPTED' && request.expiresAt > new Date()) return ctx.json({ success: true, data: request })
-        if (request.state !== 'PENDING') return ctx.json({ success: false, message: `Cannot accept a handoff in ${request.state}` }, 409)
+        if (['ACCEPTED', 'TARGET_READY', 'COMMITTED', 'STARTED'].includes(request.state) && request.expiresAt > new Date()) {
+          return ctx.json({ success: true, data: request })
+        }
+        if (request.state !== 'PENDING') {
+          return ctx.json({
+            success: false,
+            message: `Cannot accept a handoff in ${request.state}`,
+            code: request.expiresAt <= new Date() ? 'HANDOFF_EXPIRED' : 'HANDOFF_STATE_CONFLICT',
+            details: { handoffId: request._id, state: request.state, expiresAt: request.expiresAt.toISOString() }
+          }, 409)
+        }
         const now = new Date()
         const accepted = await handoffs.findOneAndUpdate(
           { _id: request._id, userId, targetDeviceId: deviceId, state: 'PENDING', expiresAt: { $gt: now } },
@@ -528,17 +870,34 @@ export class ConnectController implements Routes {
           return ctx.json({ success: true, data: accepted })
         }
         const latest = await handoffs.findOne({ _id: request._id, userId })
-        if (latest?.state === 'ACCEPTED' && latest.expiresAt > new Date()) return ctx.json({ success: true, data: latest })
-        return ctx.json({ success: false, message: 'Handoff expired or changed' }, 409)
+        if (latest && ['ACCEPTED', 'TARGET_READY', 'COMMITTED', 'STARTED'].includes(latest.state) && latest.expiresAt > new Date()) {
+          return ctx.json({ success: true, data: latest })
+        }
+        return ctx.json({
+          success: false,
+          message: 'Handoff expired or changed',
+          code: !latest || latest.expiresAt <= new Date() ? 'HANDOFF_EXPIRED' : 'HANDOFF_STATE_CONFLICT',
+          details: { handoffId: request._id, state: latest?.state ?? request.state, expiresAt: latest?.expiresAt.toISOString() ?? null }
+        }, 409)
       }
+
+      if (action === 'decline' && request.state === 'CANCELLED') return ctx.json({ success: true, data: request })
+      if (action === 'failed' && request.state === 'FAILED') return ctx.json({ success: true, data: request })
 
       if (action === 'source-paused' && ['COMMITTED', 'STARTED'].includes(request.state)) return ctx.json({ success: true, data: request })
 
-      if (action === 'ready' && request.state === 'TARGET_READY') return ctx.json({ success: true, data: request })
+      if (action === 'ready' && ['TARGET_READY', 'COMMITTED', 'STARTED'].includes(request.state)) return ctx.json({ success: true, data: request })
 
       if (action === 'started' && request.state === 'STARTED') return ctx.json({ success: true, data: request })
 
-      if (!isAllowedHandoffTransition(action, request.state)) return ctx.json({ success: false, message: `Cannot ${action} a handoff in ${request.state}` }, 409)
+      if (!isAllowedHandoffTransition(action, request.state)) {
+        return ctx.json({
+          success: false,
+          message: `Cannot ${action} a handoff in ${request.state}`,
+          code: request.expiresAt <= new Date() ? 'HANDOFF_EXPIRED' : 'HANDOFF_STATE_CONFLICT',
+          details: { handoffId: request._id, action, state: request.state, expiresAt: request.expiresAt.toISOString() }
+        }, 409)
+      }
 
       if (action === 'source-paused') {
         if (!snapshot) return ctx.json({ success: false, message: 'A final playback snapshot is required' }, 400)
@@ -563,7 +922,7 @@ export class ConnectController implements Routes {
               },
               {
                 $set: {
-                  ownerDeviceId: current.targetDeviceId,
+                  ownerDeviceId: current.sourceDeviceId,
                   sessionId: destinationSnapshot.sessionId,
                   snapshot: destinationSnapshot,
                   revision,
@@ -611,10 +970,10 @@ export class ConnectController implements Routes {
               { returnDocument: 'after' }
             )
             if (failed) logHandoffTransition(failed, 'source-pause-failed', 'TARGET_READY', 'FAILED', failed.error)
-            return ctx.json({ success: false, message: failed?.error ?? error.message }, 409)
+            return ctx.json({ success: false, message: failed?.error ?? error.message, code: 'PLAYBACK_OWNERSHIP_CHANGED', details: { handoffId: request._id, ownerRestored } }, 409)
           }
           if (error instanceof Error && error.message === 'Handoff expired or changed') {
-            return ctx.json({ success: false, message: error.message }, 409)
+            return ctx.json({ success: false, message: error.message, code: 'HANDOFF_EXPIRED', details: { handoffId: request._id } }, 409)
           }
           throw error
         } finally {
@@ -635,11 +994,19 @@ export class ConnectController implements Routes {
             const playbackResult = await database.collection('connect_sessions').updateOne(
               {
                 userId,
-                ownerDeviceId: current.targetDeviceId,
+                ownerDeviceId: current.sourceDeviceId,
                 revision: current.baseRevision + 1,
-                $or: [{ activeHandoffId: current._id }, { activeHandoffId: { $exists: false } }]
+                activeHandoffId: current._id
               },
-              { $unset: { activeHandoffId: '' } },
+              {
+                $set: {
+                  ownerDeviceId: current.targetDeviceId,
+                  revision: current.baseRevision + 2,
+                  snapshot: { ...current.snapshot, revision: current.baseRevision + 2 },
+                  updatedAt: new Date()
+                },
+                $unset: { activeHandoffId: '' }
+              },
               { session: transaction }
             )
             if (!playbackResult.matchedCount) throw new Error('Playback ownership changed before destination confirmation')
@@ -656,7 +1023,12 @@ export class ConnectController implements Routes {
             const latest = await handoffs.findOne({ _id: request._id, userId })
             if (latest?.state === 'STARTED') return ctx.json({ success: true, data: latest })
             if (error.message === 'Handoff expired or changed' || error.message === 'Playback ownership changed before destination confirmation') {
-              return ctx.json({ success: false, message: error.message }, 409)
+              return ctx.json({
+                success: false,
+                message: error.message,
+                code: error.message === 'Handoff expired or changed' ? 'HANDOFF_EXPIRED' : 'PLAYBACK_OWNERSHIP_CHANGED',
+                details: { handoffId: request._id, state: latest?.state ?? request.state }
+              }, 409)
             }
           }
           throw error
@@ -696,13 +1068,12 @@ export class ConnectController implements Routes {
               const rollback = await sessions.updateOne(
                 {
                   userId,
-                  ownerDeviceId: current.targetDeviceId,
+                  ownerDeviceId: current.sourceDeviceId,
                   revision: current.baseRevision + 1,
-                  $or: [{ activeHandoffId: current._id }, { activeHandoffId: { $exists: false } }]
+                  activeHandoffId: current._id
                 },
                 {
                   $set: {
-                    ownerDeviceId: current.sourceDeviceId,
                     revision: current.baseRevision + 2,
                     snapshot: {
                       ...current.snapshot,
@@ -716,6 +1087,10 @@ export class ConnectController implements Routes {
                 { session: transaction }
               )
               ownerRestored = rollback.matchedCount > 0
+              if (!ownerRestored) {
+                const playback = await sessions.findOne({ userId }, { session: transaction })
+                ownerRestored = playback?.ownerDeviceId === current.sourceDeviceId
+              }
             } else {
               const playback = await sessions.findOne({ userId }, { session: transaction })
               ownerRestored = playback?.ownerDeviceId === current.sourceDeviceId
@@ -744,7 +1119,12 @@ export class ConnectController implements Routes {
           })
         } catch (error) {
           if (error instanceof Error && (error.message === 'Handoff expired or changed' || error.message === 'Handoff changed before it could be closed')) {
-            return ctx.json({ success: false, message: error.message }, 409)
+            return ctx.json({
+              success: false,
+              message: error.message,
+              code: error.message === 'Handoff expired or changed' ? 'HANDOFF_EXPIRED' : 'HANDOFF_STATE_CONFLICT',
+              details: { handoffId: request._id, state: request.state }
+            }, 409)
           }
           throw error
         } finally {
@@ -765,7 +1145,7 @@ export class ConnectController implements Routes {
         { $set: updates },
         { returnDocument: 'after' }
       )
-      if (!updated) return ctx.json({ success: false, message: 'Handoff expired or changed' }, 409)
+      if (!updated) return ctx.json({ success: false, message: 'Handoff expired or changed', code: 'HANDOFF_EXPIRED', details: { handoffId: request._id, state: request.state } }, 409)
       logHandoffTransition(updated, action, request.state, updated.state)
       return ctx.json({ success: true, data: updated })
     })
