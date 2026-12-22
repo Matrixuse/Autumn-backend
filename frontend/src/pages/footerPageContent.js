@@ -74,10 +74,16 @@ export const footerPageContent = {
   'free-mobile-app': {
     category: 'Listen anywhere',
     title: 'Autumn on mobile',
-    intro: 'Take your music with you in a responsive listening experience made for smaller screens.',
+    intro: 'Take your music with you. Enjoy the native Autumn listening experience on your Android device.',
     sections: [
-      { title: 'Made for your phone', body: 'Browse recommendations, search for music, manage your library, and control playback from a compact mobile layout.' },
-      { title: 'Continue listening', body: 'Sign in on your devices to keep your Autumn experience connected. Availability of native app features may vary by platform.' }
+      { title: 'Made for your phone', body: 'Enjoy Autumn in a native Android app designed for listening on your phone.' },
+      { title: 'Continue listening', body: 'Sign in to Autumn to keep your listening experience connected across your supported devices.' }
+    ],
+    installationSteps: [
+      'Download the Autumn APK on your Android device.',
+      'Open the downloaded APK file.',
+      'If prompted, allow installation from your browser or file manager.',
+      'Tap Install and open Autumn.'
     ]
   },
   'autumn-individual': {
