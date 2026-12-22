@@ -18,7 +18,7 @@ function AndroidDownload() {
         }
     }, [])
 
-    const buttonClassName = 'inline-flex h-12 shrink-0 items-center justify-self-start gap-2.5 rounded-full bg-white px-6 text-[15px] font-semibold text-[#111] transition-colors hover:bg-white/90 active:bg-white/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white @min-[42rem]:ml-auto'
+    const buttonClassName = 'inline-flex h-12 shrink-0 items-center justify-self-start gap-2.5 rounded-full bg-white px-6 text-[15px] font-semibold text-black transition-colors hover:bg-white/90 active:bg-white/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white @min-[42rem]:ml-auto'
 
     return (
         <>
