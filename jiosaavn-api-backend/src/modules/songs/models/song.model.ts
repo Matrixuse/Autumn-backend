@@ -36,8 +36,8 @@ export const SongAPIResponseModel = z.object({
       reason: z.string()
     }),
     cache_state: z.string(),
-    has_lyrics: z.string(),
-    lyrics_snippet: z.string(),
+    has_lyrics: z.union([z.string(), z.boolean()]).nullable().optional(),
+    lyrics_snippet: z.string().nullable().optional(),
     starred: z.string(),
     copyright_text: z.string(),
     artistMap: z.object({
@@ -52,7 +52,7 @@ export const SongAPIResponseModel = z.object({
     triller_available: z.boolean(),
     request_jiotune_flag: z.boolean(),
     webp: z.string(),
-    lyrics_id: z.string()
+    lyrics_id: z.string().nullable().optional()
   })
 })
 
@@ -68,6 +68,7 @@ export const SongModel = z.object({
   playCount: z.number().nullable(),
   language: z.string(),
   hasLyrics: z.boolean(),
+  lyricsAvailability: z.enum(['available', 'unavailable', 'unknown']),
   lyricsId: z.string().nullable(),
   url: z.string(),
   copyright: z.string().nullable(),
@@ -83,4 +84,16 @@ export const SongModel = z.object({
   }),
   image: z.array(DownloadLinkModel),
   downloadUrl: z.array(DownloadLinkModel)
+})
+
+export const SongLyricsResponseModel = z.object({
+  lyrics: z.string(),
+  hasLyrics: z.boolean(),
+  status: z.enum(['available', 'unavailable', 'identifier_missing', 'partial', 'unknown', 'provider_disabled']),
+  copyright: z.string().nullable(),
+  lyricsType: z.enum(['synchronized', 'static', 'none']),
+  syncedLyrics: z.array(z.object({
+    timeMs: z.number().int().nonnegative(),
+    text: z.string()
+  }))
 })

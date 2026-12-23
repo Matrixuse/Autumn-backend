@@ -3,6 +3,12 @@ import { createArtistMapPayload } from '#modules/artists/helpers'
 import type { SongAPIResponseModel, SongModel } from '#modules/songs/models'
 import type { z } from 'zod'
 
+export const getLyricsAvailability = (value: unknown): 'available' | 'unavailable' | 'unknown' => {
+  if (value === true || value === 'true') return 'available'
+  if (value === false || value === 'false') return 'unavailable'
+  return 'unknown'
+}
+
 export const createSongPayload = (song: z.infer<typeof SongAPIResponseModel>): z.infer<typeof SongModel> => ({
   id: song.id,
   name: song.title,
@@ -14,8 +20,11 @@ export const createSongPayload = (song: z.infer<typeof SongAPIResponseModel>): z
   explicitContent: song.explicit_content === '1',
   playCount: song.play_count ? Number(song.play_count) : null,
   language: song.language,
-  hasLyrics: song.more_info?.has_lyrics === 'true',
-  lyricsId: song.more_info?.lyrics_id || null,
+  hasLyrics: getLyricsAvailability(song.more_info?.has_lyrics) === 'available',
+  lyricsAvailability: getLyricsAvailability(song.more_info?.has_lyrics),
+  lyricsId: typeof song.more_info?.lyrics_id === 'string' && song.more_info.lyrics_id.trim()
+    ? song.more_info.lyrics_id.trim()
+    : null,
   url: song.perma_url,
   copyright: song.more_info?.copyright_text || null,
   album: {

@@ -1,9 +1,14 @@
 import { createRoute, OpenAPIHono } from '@hono/zod-openapi'
-import { SongModel } from '#modules/songs/models'
+import { SongLyricsResponseModel, SongModel } from '#modules/songs/models'
 import { SongService } from '#modules/songs/services'
 import { z } from 'zod'
 import type { Routes } from '#common/types'
 import type { hc } from 'hono/client'
+
+const LyricsErrorResponseModel = z.object({
+  success: z.literal(false),
+  message: z.string()
+})
 
 export class SongController implements Routes {
   public controller: OpenAPIHono
@@ -189,10 +194,57 @@ export class SongController implements Routes {
       }
     )
 
-    this.controller.get('/songs/:id/lyrics', async (ctx) => {
-      const songId = ctx.req.param('id')
-      const lyrics = await this.songService.getSongLyrics(songId)
-      return ctx.json({ success: true, data: lyrics })
-    })
+    this.controller.openapi(
+      createRoute({
+        method: 'get',
+        path: '/songs/{id}/lyrics',
+        tags: ['Songs'],
+        summary: 'Retrieve song lyrics',
+        description: 'Returns complete static lyrics or normalized synchronized lines from the configured provider. Live retrieval is disabled unless AUTUMN_LYRICS_PROVIDER is explicitly set to lrclib or jiosaavn. LRCLIB results are recording-matched before retrieval.',
+        operationId: 'getSongLyrics',
+        request: {
+          params: z.object({
+            id: z.string().trim().min(1).max(128).openapi({
+              title: 'Song ID',
+              description: 'Canonical JioSaavn song ID. This is used to retrieve song metadata; it is not substituted for the provider lyrics ID.',
+              type: 'string',
+              example: 'Fy1Afntv'
+            })
+          })
+        },
+        responses: {
+          200: {
+            description: 'Lyrics result or an explicit availability state',
+            content: {
+              'application/json': {
+                schema: z.object({
+                  success: z.literal(true),
+                  data: SongLyricsResponseModel
+                })
+              }
+            }
+          },
+          400: { description: 'The song ID is empty, malformed, or ambiguous' },
+          404: {
+            description: 'No song exists for the supplied ID',
+            content: { 'application/json': { schema: LyricsErrorResponseModel } }
+          },
+          502: {
+            description: 'The upstream lyrics provider failed or restricted access',
+            content: { 'application/json': { schema: LyricsErrorResponseModel } }
+          },
+          503: { description: 'The upstream lyrics provider rate limited the request' },
+          504: {
+            description: 'The upstream lyrics provider timed out',
+            content: { 'application/json': { schema: LyricsErrorResponseModel } }
+          }
+        }
+      }),
+      async (ctx) => {
+        const { id } = ctx.req.valid('param')
+        const lyrics = await this.songService.getSongLyrics(id)
+        return ctx.json({ success: true, data: lyrics }, 200)
+      }
+    )
   }
 }

@@ -15,6 +15,7 @@ import Albums from '../components/sections/Albums'
 import { getSongArtists } from '../utils/songSearch'
 import NowPlayingOverlay from '../components/common/NowPlayingOverlay'
 import SortableQueueList from '../components/player/SortableQueueList'
+import LyricsDisplay from '../components/player/LyricsDisplay'
 import MoodChips from '../components/sections/MoodChips'
 import Loader from '../components/common/Loader'
 import useRelatedTrackDetails from '../hooks/useRelatedTrackDetails'
@@ -78,7 +79,14 @@ export default function MobilePlayerPage() {
   const currentTitle = currentTrack?.title || currentTrack?.name || 'Unknown Track'
   const currentArtist = getSongArtists(currentTrack)
   const nextTracks = currentIndex >= 0 ? queue.slice(currentIndex + 1) : queue
-  const { lyrics, copyright: lyricsCopyright, loading: lyricsLoading } = useLyrics(currentTrack, activeTab === 'LYRICS')
+  const {
+    lyrics,
+    lyricsType,
+    syncedLyrics,
+    copyright: lyricsCopyright,
+    status: lyricsStatus,
+    loading: lyricsLoading
+  } = useLyrics(currentTrack, activeTab === 'LYRICS')
 
   useEffect(() => {
     const content = tabContentRef.current
@@ -333,7 +341,16 @@ export default function MobilePlayerPage() {
       return lyricsLoading
         ? <div className="px-5 py-6 text-sm text-white/55">Loading lyrics...</div>
         : <div className="px-5 py-6">
-          <p className="whitespace-pre-wrap text-sm leading-7 text-white/75">{lyrics || 'Lyrics are not available for this song.'}</p>
+          {lyrics
+            ? <LyricsDisplay lyrics={lyrics} lyricsType={lyricsType} syncedLyrics={syncedLyrics} positionSeconds={progress} songId={currentTrack?.id} />
+            : <p className="whitespace-pre-wrap text-sm leading-7 text-white/75">{({
+            unavailable: 'Lyrics are not available for this song.',
+            identifier_missing: 'Lyrics may be available, but the provider did not return a lyrics identifier.',
+            partial: 'The provider returned only a lyrics preview, not complete lyrics.',
+            provider_disabled: 'Lyrics are disabled until a provider is authorized.',
+            provider_failure: 'Lyrics could not be loaded right now. Reopen this tab to retry.',
+            unknown: 'Lyrics availability could not be verified.'
+          }[lyricsStatus] || 'Lyrics availability could not be verified.')}</p>}
           {lyrics && lyricsCopyright && <p className="mt-5 text-xs leading-5 text-white/40">{lyricsCopyright}</p>}
         </div>
     }

@@ -1,39 +1,62 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import axiosInstance from '../api/axiosInstance'
+import { fetchSongLyrics, shouldRequestLyrics } from '../api/lyrics'
 
 export const useLyrics = (song, enabled) => {
-  const songId = song?.id
-  const hasLyrics = song?.hasLyrics === true
-  const [lyricsState, setLyricsState] = useState({ songId: null, lyrics: '', copyright: '' })
+  const songId = song?.id == null ? '' : String(song.id)
+  const canRequest = shouldRequestLyrics(song)
+  const [lyricsState, setLyricsState] = useState({
+    songId: '', lyrics: '', copyright: '', status: 'unknown', lyricsType: 'none', syncedLyrics: []
+  })
+  const wasEnabledRef = useRef(false)
+  const requestSequenceRef = useRef(0)
   const isCurrentSong = lyricsState.songId === songId
 
   useEffect(() => {
-    if (!enabled || !songId || !hasLyrics || isCurrentSong) return undefined
+    if (!enabled) {
+      wasEnabledRef.current = false
+      return undefined
+    }
 
-    const controller = new AbortController()
+    const justEnabled = !wasEnabledRef.current
+    wasEnabledRef.current = true
+    if (!songId || !canRequest) return undefined
 
-    axiosInstance.get(`/songs/${encodeURIComponent(songId)}/lyrics`, { signal: controller.signal })
-      .then((response) => {
-        const data = response.data?.data
-        const lyrics = typeof data?.lyrics === 'string' && data.lyrics.trim() ? data.lyrics : ''
+    const hasCurrentResult = lyricsState.songId === songId
+    const isDefinitive = lyricsState.status === 'available' || lyricsState.status === 'unavailable'
+    if (hasCurrentResult && (isDefinitive || !justEnabled)) return undefined
+
+    const requestId = ++requestSequenceRef.current
+    fetchSongLyrics(songId, axiosInstance)
+      .then((result) => {
+        if (requestId !== requestSequenceRef.current) return
         setLyricsState({
           songId,
-          lyrics,
-          copyright: lyrics ? (data?.copyright || song?.copyright || '') : ''
+          lyrics: result.status === 'available' ? result.lyrics : '',
+          copyright: result.copyright || song?.copyright || '',
+          status: result.status || (result.lyrics ? 'available' : 'unknown'),
+          lyricsType: result.lyricsType || (result.lyrics ? 'static' : 'none'),
+          syncedLyrics: result.syncedLyrics || []
         })
       })
       .catch(() => {
-        if (!controller.signal.aborted) {
-          setLyricsState({ songId, lyrics: '', copyright: '' })
-        }
+        if (requestId !== requestSequenceRef.current) return
+        setLyricsState({ songId, lyrics: '', copyright: '', status: 'provider_failure', lyricsType: 'none', syncedLyrics: [] })
       })
 
-    return () => controller.abort()
-  }, [enabled, hasLyrics, isCurrentSong, song?.copyright, songId])
+    return () => {
+      if (requestId === requestSequenceRef.current) requestSequenceRef.current += 1
+    }
+  }, [canRequest, enabled, lyricsState.songId, lyricsState.status, song?.copyright, songId])
+
+  const status = canRequest ? (isCurrentSong ? lyricsState.status : 'unknown') : 'unavailable'
 
   return {
-    lyrics: enabled && hasLyrics && isCurrentSong ? lyricsState.lyrics : '',
-    copyright: enabled && hasLyrics && isCurrentSong ? lyricsState.copyright : '',
-    loading: enabled && hasLyrics && Boolean(songId) && !isCurrentSong
+    lyrics: enabled && status === 'available' && isCurrentSong ? lyricsState.lyrics : '',
+    lyricsType: enabled && isCurrentSong ? lyricsState.lyricsType : 'none',
+    syncedLyrics: enabled && isCurrentSong ? lyricsState.syncedLyrics : [],
+    copyright: enabled && isCurrentSong ? lyricsState.copyright : song?.copyright || '',
+    status,
+    loading: enabled && canRequest && Boolean(songId) && !isCurrentSong
   }
 }

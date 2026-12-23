@@ -13,6 +13,7 @@ import ArtistCard from '../components/cards/ArtistCard'
 import Albums from '../components/sections/Albums'
 import NowPlayingOverlay from '../components/common/NowPlayingOverlay'
 import SortableQueueList from '../components/player/SortableQueueList'
+import LyricsDisplay from '../components/player/LyricsDisplay'
 import useRelatedTrackDetails from '../hooks/useRelatedTrackDetails'
 import PlaylistCover from '../components/common/PlaylistCover'
 
@@ -77,7 +78,7 @@ const rankRelatedSongs = (songs, currentTrack, isHollywood) => {
 }
 
 export default function KeepListening() {
-  const { currentTrack, listenHistory, isPlaying, isQueueLoading, isAutoplayEnabled, setIsAutoplayEnabled, playTrack, togglePlay } = usePlayer()
+  const { currentTrack, listenHistory, isPlaying, progress, isQueueLoading, isAutoplayEnabled, setIsAutoplayEnabled, playTrack, togglePlay } = usePlayer()
   const { queue, currentIndex, playQueuedTrack, reorderQueue } = useUpNextQueue()
   const [activeTab, setActiveTab] = useState('UP NEXT')
   const [relatedSongs, setRelatedSongs] = useState([])
@@ -89,7 +90,14 @@ export default function KeepListening() {
     artistsLoading,
     albumsLoading
   } = useRelatedTrackDetails(currentTrack)
-  const { lyrics, copyright: lyricsCopyright, loading: lyricsLoading } = useLyrics(currentTrack, activeTab === 'LYRICS')
+  const {
+    lyrics,
+    lyricsType,
+    syncedLyrics,
+    copyright: lyricsCopyright,
+    status: lyricsStatus,
+    loading: lyricsLoading
+  } = useLyrics(currentTrack, activeTab === 'LYRICS')
 
   useEffect(() => {
     if (!currentTrack?.id) {
@@ -329,7 +337,14 @@ export default function KeepListening() {
             {activeTab === 'LYRICS' && (lyricsLoading
               ? <div className="grid min-h-56 place-items-center"><Loader label="Loading lyrics" /></div>
               : <div className="px-3 py-2">
-                <p className="whitespace-pre-wrap text-sm leading-7 text-white/80">{lyrics || 'Lyrics are not available for this song.'}</p>
+                {lyrics
+                  ? <LyricsDisplay lyrics={lyrics} lyricsType={lyricsType} syncedLyrics={syncedLyrics} positionSeconds={progress} songId={currentTrack?.id} />
+                  : <p className="whitespace-pre-wrap text-sm leading-7 text-white/80">{{
+                    provider_disabled: 'Lyrics are disabled until a provider is authorized.',
+                    provider_failure: 'Lyrics could not be loaded right now. Reopen this tab to retry.',
+                    identifier_missing: 'Lyrics may be available, but the provider did not return a lyrics identifier.',
+                    partial: 'The provider returned only a preview, not complete lyrics.'
+                  }[lyricsStatus] || 'Lyrics are not available for this song.'}</p>}
                 {lyrics && lyricsCopyright && <p className="mt-5 text-xs leading-5 text-white/40">{lyricsCopyright}</p>}
               </div>)}
           </div>

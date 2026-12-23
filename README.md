@@ -32,6 +32,8 @@ bun run dev
 
 Set the MongoDB values in `jiosaavn-api-backend/.env` before starting the backend. The real `.env` files are intentionally ignored by Git.
 
+Lyrics retrieval is disabled by default. Keep `AUTUMN_LYRICS_PROVIDER=disabled` until authorization covers provider retrieval, backend caching, and client display. After authorization, `lrclib` selects the free LRCLIB API and `jiosaavn` retains the existing provider path; neither requires a new paid subscription. `AUTUMN_LYRICS_CACHE_TTL_MS` defaults to ten minutes.
+
 ## Checks
 
 ```sh
