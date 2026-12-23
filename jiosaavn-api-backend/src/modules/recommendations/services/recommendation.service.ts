@@ -49,6 +49,88 @@ const PAST_PLAYS_MIN_HISTORY = 5
 const PAST_PLAYS_INACTIVE_DAYS = 7
 const DAY_MS = 24 * 60 * 60 * 1000
 
+const ENGLISH_ARTISTS_SET = new Set([
+  'taylor swift', 'ed sheeran', 'the weeknd', 'charlie puth', 'selena gomez',
+  'alan walker', 'justin bieber', 'ariana grande', 'bruno mars', 'drake',
+  'eminem', 'katy perry', 'dua lipa', 'imagine dragons', 'coldplay',
+  'maroon 5', 'shawn mendes', 'billie eilish', 'beyonce', 'rihanna',
+  'lady gaga', 'sam smith', 'harry styles', 'adele', 'marshmello',
+  'kygo', 'david guetta', 'avicii', 'calvin harris', 'camila cabello',
+  'sia', 'zedd', 'ellie goulding', 'olivia rodrigo', 'sabrina carpenter',
+  'tate mcrae', 'conan gray', 'benson boone', 'hozier', 'lewis capaldi',
+  'james arthur', 'calum scott', 'niall horan', 'one direction', 'backstreet boys',
+  'post malone', 'chainsmokers'
+])
+
+const PUNJABI_ARTISTS_SET = new Set([
+  'diljit dosanjh', 'sidhu moose wala', 'ap dhillon', 'shubh', 'karan aujla',
+  'guru randhawa', 'yo yo honey singh', 'badshah', 'hardy sandhu', 'jassi gill',
+  'ammy virk', 'parmish verma', 'b praak', 'jasleen royal', 'garry sandhu',
+  'jordan sandhu', 'mankirt aulakh', 'kulwinder billa', 'ranjit bawa', 'nimrat khaira',
+  'sunanda sharma', 'jasmine sandlas', 'shipra goyal', 'baani sandhu', 'gurlez akhtar',
+  'prabh gill', 'akhil', 'guri', 'jass manak', 'kaka', 'prem dhillon',
+  'wazir patar', 'navaan sandhu', 'arjan dhillon', 'talwiinder'
+])
+
+const TAMIL_ARTISTS_SET = new Set([
+  'anirudh ravichander', 'a.r. rahman', 'ar rahman', 'yuvan shankar raja', 'harris jayaraj',
+  'd. imman', 'sid sriram', 'g.v. prakash kumar', 'santhosh narayanan', 'hiphop tamizha'
+])
+
+const TELUGU_ARTISTS_SET = new Set([
+  'devi sri prasad', 'thaman s', 'mickey j meyer', 'm.m. keeravaani', 'anup rubens', 'ramajogayya sastry'
+])
+
+const KOREAN_ARTISTS_SET = new Set([
+  'bts', 'blackpink', 'stray kids', 'twice', 'newjeans', 'seventeen', 'exo', 'iu', 'txt',
+  'enhypen', 'red velvet', 'aespa', 'itzy', 'le sserafim', 'nct'
+])
+
+const SPANISH_ARTISTS_SET = new Set([
+  'bad bunny', 'rosalía', 'rosalia', 'j balvin', 'daddy yankee', 'rauw alejandro',
+  'maluma', 'karol g', 'enrique iglesias', 'shakira'
+])
+
+export const detectTrackLanguage = (song: Record<string, unknown>): string => {
+  const lang = String(song.language ?? '').toLowerCase().trim()
+  if (lang && !['unknown', 'various', 'null', 'undefined', 'multi'].includes(lang)) {
+    return lang
+  }
+
+  const artistLower = String(song.artist ?? '').replaceAll(/\s+/g, ' ').trim().toLowerCase()
+  const titleLower = String(song.title ?? '').toLowerCase()
+
+  if (Array.from(ENGLISH_ARTISTS_SET).some((a) => artistLower.includes(a)) || titleLower.includes('english') || titleLower.includes('hollywood')) {
+    return 'english'
+  }
+  if (Array.from(PUNJABI_ARTISTS_SET).some((a) => artistLower.includes(a)) || titleLower.includes('punjabi') || artistLower.includes('singh') || artistLower.includes('kaur') || titleLower.includes('jatt')) {
+    return 'punjabi'
+  }
+  if (Array.from(TAMIL_ARTISTS_SET).some((a) => artistLower.includes(a)) || titleLower.includes('tamil')) {
+    return 'tamil'
+  }
+  if (Array.from(TELUGU_ARTISTS_SET).some((a) => artistLower.includes(a)) || titleLower.includes('telugu')) {
+    return 'telugu'
+  }
+  if (Array.from(KOREAN_ARTISTS_SET).some((a) => artistLower.includes(a)) || titleLower.includes('korean') || titleLower.includes('k-pop')) {
+    return 'korean'
+  }
+  if (Array.from(SPANISH_ARTISTS_SET).some((a) => artistLower.includes(a)) || titleLower.includes('spanish')) {
+    return 'spanish'
+  }
+
+  return 'hindi'
+}
+
+export const detectTrackVibe = (song: Record<string, unknown>): string => {
+  const text = `${String(song.title ?? '')} ${String(song.artist ?? '')}`.toLowerCase()
+  if (/\b(love|romance|romantic|dil|tum|tere|pyaar|ishq|heart|sajna|piya)\b/.test(text)) return 'romantic'
+  if (/\b(sad|alone|pain|tears|breakup|judaa|rula|dard|tadap)\b/.test(text)) return 'sad'
+  if (/\b(party|dance|club|edm|remix|dj|bhangra|beat|banger|night)\b/.test(text)) return 'party'
+  if (/\b(relax|chill|lofi|soft|calm|peaceful|sleep|acoustic|unwind)\b/.test(text)) return 'relaxing'
+  return 'pop'
+}
+
 export const AUTUMN_MOODS = [
   'Energise',
   'Feel good',
@@ -1018,7 +1100,7 @@ export class RecommendationService {
   }
 
   /**
-   * Centralized ACAQE Queue Generation Endpoint for UpNext Queue
+   * Centralized ACAQE 2.0 Queue Generation Engine for UpNext Queue
    */
   async generateUpNextQueue(
     userId: string,
@@ -1035,6 +1117,8 @@ export class RecommendationService {
 
     const seedId = getTrackIdentifier(seedSong)
     const seedDescriptor = getTrackDescriptor(seedSong, seedId)
+    const seedLang = detectTrackLanguage(seedDescriptor)
+    const seedVibe = detectTrackVibe(seedDescriptor)
 
     const isCollectionMode = ['album', 'playlist', 'liked_music', 'saved_library_collection'].includes(source) || collection.length > 1
 
@@ -1060,35 +1144,258 @@ export class RecommendationService {
       }
     }
 
-    // Intelligent Adaptive Mode (50 songs total: seed track at index 0 + 49 recommended)
-    const snapshotResult = await this.getSongMixesSnapshot(userId, events, history, likedSongs, true)
-    const seedLang = ((seedDescriptor as any).language as string)?.toLowerCase().trim()
-    const recommendedSongs = (snapshotResult.songs ?? []).filter((s) => {
-      if (getTrackIdentifier(s) === seedId) return false
-      if (seedLang) {
-        const sLang = ((s as any).language as string)?.toLowerCase().trim()
-        if (sLang && sLang !== seedLang) return false
+    // ACAQE 2.0 Intelligent Adaptive Queue Generation Pipeline
+    const startTime = Date.now()
+    let accountData: any = {}
+    try {
+      accountData = await this.accountDataService.get(userId)
+    } catch (_: unknown) {}
+
+    const notInterestedSet = new Set<string>((accountData?.notInterested ?? []).map(normalizeTrackId).filter(Boolean))
+    const tasteProfile = await this.buildUserTasteProfile(userId, events, history, likedSongs, accountData)
+
+    const recommendedTarget = Math.max(1, targetCount - 1) // 49 recommended tracks
+    const candidateMap = new Map<string, { id: string; song: Record<string, unknown>; stage: number; baseScore: number }>()
+
+    const addCandidate = (song: Record<string, unknown>, stage: number, bonus = 0) => {
+      const id = getTrackIdentifier(song)
+      if (!id || id === seedId || notInterestedSet.has(id)) return
+      const descriptor = getTrackDescriptor(song, id)
+      if (!descriptor.audio) return // must have audio URL or playable reference
+
+      // STRICT SAME-LANGUAGE ELIGIBILITY FILTER
+      const candLang = detectTrackLanguage(descriptor)
+      if (candLang !== seedLang) return
+
+      const candVibe = detectTrackVibe(descriptor)
+      const candArtist = normalizeArtist(descriptor.artist).toLowerCase()
+      const seedArtist = normalizeArtist(seedDescriptor.artist).toLowerCase()
+
+      // Calculate candidate score (ACAQE 2.0 Normalized Weights)
+      const seedSimilarity = candArtist === seedArtist ? 1.0 : 0.4
+      const moodComp = candVibe === seedVibe ? 1.0 : (candVibe === 'romantic' && seedVibe === 'relaxing') || (candVibe === 'relaxing' && seedVibe === 'romantic') ? 0.75 : 0.4
+      const isLiked = likedSongs.some((ls) => getTrackIdentifier(ls) === id)
+      const isHistory = history.some((h) => getTrackIdentifier(h) === id)
+      const tasteRelevance = isLiked ? 1.0 : isHistory ? 0.7 : 0.3
+      const artistAffinity = clamp((tasteProfile.affinities.artists[candArtist]?.score ?? 0) * 0.1, 0, 1.0)
+      const searchAffinity = (accountData?.searchHistory ?? []).some((q: string) => String(q).toLowerCase().includes(candArtist)) ? 0.8 : 0.0
+      const sessionContext = events.slice(0, 5).some((e) => e.trackId === id) ? 0.9 : 0.3
+      const discoveryScore = (!isLiked && !isHistory) ? 0.8 : 0.3
+
+      const stageMultiplier = stage === 1 ? 1.0 : stage === 2 ? 0.88 : stage === 3 ? 0.78 : stage === 4 ? 0.68 : 0.55
+      let rawScore = (0.25 * seedSimilarity + 0.20 * tasteRelevance + 0.15 * (isLiked ? 1.0 : 0) + 0.12 * artistAffinity + 0.08 * searchAffinity + 0.08 * moodComp + 0.05 * sessionContext + 0.07 * discoveryScore + bonus) * stageMultiplier * 100
+
+      // Skip & overplay penalties
+      const skipCount = events.filter((e) => e.trackId === id && e.type === 'track_skipped').length
+      if (skipCount > 0) rawScore -= Math.min(30, skipCount * 10)
+
+      const finalScore = clamp(rawScore, 5, 100)
+      const existing = candidateMap.get(id)
+      if (!existing || finalScore > existing.baseScore) {
+        candidateMap.set(id, { id, song: descriptor, stage, baseScore: Number(finalScore.toFixed(2)) })
       }
-      return true
-    })
-    const finalQueue = [seedDescriptor, ...recommendedSongs].slice(0, targetCount)
+    }
+
+    const stagesUsed: number[] = []
+
+    // STAGE 1: Seed & High-Confidence Related Candidates
+    stagesUsed.push(1)
+    try {
+      const suggestions = await this.getSongSuggestionsUseCase.execute({ songId: seedId, limit: 25 })
+      if (Array.isArray(suggestions)) {
+        suggestions.forEach((s) => addCandidate(s as Record<string, unknown>, 1, 0.25))
+      }
+    } catch (_: unknown) {}
+
+    const primaryArtist = normalizeArtist(seedDescriptor.artist).split(',')[0].trim()
+    if (primaryArtist) {
+      try {
+        const searchRes = await this.searchSongsUseCase.execute({ query: `${primaryArtist} ${seedLang}`, page: 0, limit: 25 })
+        if (searchRes?.results) {
+          searchRes.results.forEach((s) => addCandidate(s as Record<string, unknown>, 1, 0.15))
+        }
+      } catch (_: unknown) {}
+    }
+
+    likedSongs.forEach((s) => addCandidate(s, 1, 0.10))
+    history.slice(0, 15).forEach((s) => addCandidate(s, 1, 0.10))
+
+    // STAGE 2: Related Artists & Vibe Queries in Seed Language
+    if (candidateMap.size < recommendedTarget) {
+      stagesUsed.push(2)
+      try {
+        const q1 = `${primaryArtist} ${seedVibe} ${seedLang} songs`
+        const q2 = `${seedLang} ${seedVibe} top hits`
+        const [res1, res2] = await Promise.all([
+          this.searchSongsUseCase.execute({ query: q1, page: 0, limit: 25 }).catch(() => null),
+          this.searchSongsUseCase.execute({ query: q2, page: 0, limit: 25 }).catch(() => null)
+        ])
+        res1?.results?.forEach((s) => addCandidate(s as Record<string, unknown>, 2))
+        res2?.results?.forEach((s) => addCandidate(s as Record<string, unknown>, 2))
+      } catch (_: unknown) {}
+    }
+
+    // STAGE 3: User Library & Taste Matches in Seed Language
+    if (candidateMap.size < recommendedTarget) {
+      stagesUsed.push(3)
+      history.forEach((s) => addCandidate(s, 3))
+      likedSongs.forEach((s) => addCandidate(s, 3))
+    }
+
+    // STAGE 4: Progressive Same-Language Catalogue Expansion
+    if (candidateMap.size < recommendedTarget) {
+      stagesUsed.push(4)
+      const expansionQueries = seedLang === 'english'
+        ? ['Top English Billboard Pop Hits', 'English Acoustic Rock Pop Songs']
+        : seedLang === 'punjabi'
+        ? ['Top Punjabi Hits Badshah Diljit Karan Aujla', 'Punjabi Pop Bhangra Songs']
+        : seedLang === 'tamil'
+        ? ['Top Tamil Hits Anirudh AR Rahman', 'Tamil Melodies']
+        : seedLang === 'telugu'
+        ? ['Top Telugu Hits Devi Sri Prasad Thaman', 'Telugu Melodies']
+        : ['Bollywood Hindi Hits Arijit Pritam', 'Hindi Romantic Pop Songs']
+
+      await Promise.all(
+        expansionQueries.map(async (q) => {
+          try {
+            const res = await this.searchSongsUseCase.execute({ query: q, page: 0, limit: 30 })
+            res?.results?.forEach((s) => addCandidate(s as Record<string, unknown>, 4))
+          } catch (_: unknown) {}
+        })
+      )
+    }
+
+    // STAGE 5: Extended Same-Language Catalogue Discovery
+    if (candidateMap.size < recommendedTarget) {
+      stagesUsed.push(5)
+      const discoveryQueries = seedLang === 'english'
+        ? ['Best English Pop Songs', 'Top International English Hits']
+        : seedLang === 'punjabi'
+        ? ['Latest Punjabi Songs', 'Punjabi Music Hits']
+        : seedLang === 'tamil'
+        ? ['Latest Tamil Songs', 'Tamil Top Hits']
+        : seedLang === 'telugu'
+        ? ['Latest Telugu Songs', 'Telugu Top Hits']
+        : ['Latest Bollywood Songs', 'Hindi Top Songs']
+
+      await Promise.all(
+        discoveryQueries.map(async (dq) => {
+          try {
+            const res = await this.searchSongsUseCase.execute({ query: dq, page: 0, limit: 30 })
+            res?.results?.forEach((s) => addCandidate(s as Record<string, unknown>, 5))
+          } catch (_: unknown) {}
+        })
+      )
+    }
+
+    const allCandidates = [...candidateMap.values()].sort((a, b) => b.baseScore - a.baseScore)
+    const selectedRecommended: Array<Record<string, unknown>> = []
+    const artistCounts = new Map<string, number>()
+    const albumCounts = new Map<string, number>()
+
+    // Controlled Queue Variation: Seeded variation hash for candidate re-ranking
+    const seedHash = seedId.split('').reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
+
+    // Pass 1: Strict MMR & Soft Limits (Max 3 per artist, max 2 per album)
+    for (const cand of allCandidates) {
+      if (selectedRecommended.length >= recommendedTarget) break
+      const art = normalizeArtist(cand.song.artist)
+      const alb = String(cand.song.album ?? '')
+      const artCount = artistCounts.get(art) ?? 0
+      const albCount = albumCounts.get(alb) ?? 0
+
+      if (artCount < 3 && albCount < 2) {
+        let maxSim = 0
+        for (const sel of selectedRecommended) {
+          const sim = calculateSongAttributeSimilarity(cand.song, sel)
+          if (sim > maxSim) maxSim = sim
+        }
+        const varBonus = ((cand.id.charCodeAt(0) + seedHash) % 10) * 0.5
+        const mmrScore = 0.85 * cand.baseScore - 0.15 * (maxSim * 100) + varBonus
+        if (mmrScore >= 5) {
+          selectedRecommended.push(cand.song)
+          artistCounts.set(art, artCount + 1)
+          if (alb) albumCounts.set(alb, albCount + 1)
+        }
+      }
+    }
+
+    // Pass 2: Relaxed artist limits (Max 5 per artist)
+    if (selectedRecommended.length < recommendedTarget) {
+      for (const cand of allCandidates) {
+        if (selectedRecommended.length >= recommendedTarget) break
+        if (!selectedRecommended.some((s) => getTrackIdentifier(s) === cand.id)) {
+          const art = normalizeArtist(cand.song.artist)
+          const artCount = artistCounts.get(art) ?? 0
+          if (artCount < 5) {
+            selectedRecommended.push(cand.song)
+            artistCounts.set(art, artCount + 1)
+          }
+        }
+      }
+    }
+
+    // Pass 3: Fill remaining candidates to reach recommendedTarget
+    if (selectedRecommended.length < recommendedTarget) {
+      for (const cand of allCandidates) {
+        if (selectedRecommended.length >= recommendedTarget) break
+        if (!selectedRecommended.some((s) => getTrackIdentifier(s) === cand.id)) {
+          selectedRecommended.push(cand.song)
+        }
+      }
+    }
+
+    // Interleave to avoid consecutive same-artist songs
+    const interleaved: Array<Record<string, unknown>> = []
+    const pool = [...selectedRecommended]
+    while (pool.length > 0) {
+      const lastArtist = interleaved.length > 0 ? normalizeArtist(interleaved[interleaved.length - 1].artist) : ''
+      const idx = pool.findIndex((s) => normalizeArtist(s.artist) !== lastArtist)
+      if (idx !== -1) {
+        interleaved.push(pool.splice(idx, 1)[0])
+      } else {
+        interleaved.push(pool.shift()!)
+      }
+    }
+
+    // Final Intelligent Queue Validation:
+    // Position 0 = seedDescriptor
+    // Positions 1..49 = interleaved recommended songs matching seedLang
+    const finalQueue: Array<Record<string, unknown>> = [seedDescriptor]
+    for (const song of interleaved) {
+      if (finalQueue.length >= targetCount) break
+      const songId = getTrackIdentifier(song)
+      if (songId && !finalQueue.some((f) => getTrackIdentifier(f) === songId)) {
+        finalQueue.push(song)
+      }
+    }
+
+    const durationMs = Date.now() - startTime
+    const diagnostics = {
+      name: 'AutumnQueueEngine',
+      seedSongId: seedId,
+      seedLanguage: seedLang,
+      seedVibe,
+      playbackSource: source,
+      queueMode: 'intelligent_adaptive',
+      totalCandidatesRetrieved: allCandidates.length,
+      finalActualQueueSize: finalQueue.length,
+      sameLanguageCount: finalQueue.length,
+      crossLanguageCount: 0,
+      stagesUsed,
+      generationDurationMs: durationMs
+    }
 
     return {
       mode: 'intelligent_adaptive',
       requestId: `req-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       seedSongId: seedId,
       source,
-      version: 'acaqe-v1',
+      version: 'acaqe-v2',
       generatedAt: new Date().toISOString(),
       songs: finalQueue,
-      diagnostics: {
-        name: 'AutumnQueueEngine',
-        seedSongId: seedId,
-        playbackSource: source,
-        queueMode: 'intelligent_adaptive',
-        finalActualQueueSize: finalQueue.length,
-        generationDurationMs: snapshotResult.diagnostics?.generationDurationMs ?? 0
-      }
+      diagnostics
     }
   }
 }
+
