@@ -415,7 +415,7 @@ export default function MobilePlayerPage() {
             <button type="button" onClick={() => playQueuedTrack(track)} className="flex min-w-0 flex-1 items-center gap-3 py-1 text-left">
               <div className="cover-container h-10 w-10 shrink-0 bg-white/10">
                 {getBestImageUrl(track.image) ? <img src={getBestImageUrl(track.image)} alt="" className="h-full w-full object-cover" /> : <div className="h-full w-full art-sheen" />}
-                {isPlaying && String(currentTrack?.id) === String(track?.id) && <NowPlayingOverlay />}
+                {isPlaying && index === currentIndex && <NowPlayingOverlay />}
               </div>
               <span className="min-w-0 flex-1">
                 <span className={`block truncate text-sm font-semibold ${index === currentIndex ? 'text-white' : 'text-white/75'}`}>{track.title || track.name}</span>

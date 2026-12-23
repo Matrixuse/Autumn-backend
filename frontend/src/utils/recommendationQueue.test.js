@@ -132,6 +132,20 @@ test('playing a song already in the active queue keeps its index and queue', () 
   assert.equal(selection.shouldRegenerate, false)
 })
 
+test('selecting a duplicate queue occurrence resolves by occurrence identity', () => {
+  const activeQueue = [
+    { ...track('duplicate'), queueOccurrenceId: 'collection:0:duplicate' },
+    { ...track('middle'), queueOccurrenceId: 'collection:1:middle' },
+    { ...track('duplicate'), queueOccurrenceId: 'collection:2:duplicate' }
+  ]
+  const selection = resolveQueueSelection(activeQueue, activeQueue[2])
+
+  assert.equal(selection.currentIndex, 2)
+  assert.equal(selection.track.queueOccurrenceId, 'collection:2:duplicate')
+  assert.equal(selection.shouldRegenerate, false)
+  assert.deepEqual(selection.queue, activeQueue)
+})
+
 test('a section song absent from the active queue starts a new single-track queue', () => {
   const selected = track('selected-from-section')
   const selection = resolveQueueSelection([track('existing')], selected)

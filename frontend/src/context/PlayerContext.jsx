@@ -30,6 +30,7 @@ import { getSongById } from '../api/songs'
 import { mergeLikedSongMetadata, needsLikedSongMetadata, normalizeLikedSong, normalizeLikedSongs } from '../utils/likedSong'
 import { setItemWithCacheEviction } from '../utils/storage'
 import { mapWithConcurrency } from '../api/requestQueue'
+import { hasResumedPlaybackAfterSeek } from '../utils/listeningProgress'
 
 const HISTORY_LIMIT = 18
 const PLAYER_PREFERENCES = {
@@ -46,10 +47,13 @@ const readBooleanPreference = (key, fallback) => {
     return fallback
   }
 }
-const logAutumnQueueEngine = (event, details = {}) => console.info('[AutumnQueueEngine]', event, {
-  timestamp: new Date().toISOString(),
-  ...details
-})
+const logAutumnQueueEngine = (event, details = {}) => {
+  if (!import.meta.env.DEV) return
+  console.info('[AutumnQueueEngine]', event, {
+    timestamp: new Date().toISOString(),
+    ...details
+  })
+}
 const getMonotonicTime = () => globalThis.performance.now()
 const getPlaybackIdentity = (track) => String(track?.queueOccurrenceId || track?.id || '')
 const RECOMMENDATION_EVENT_LIMIT = 500
@@ -301,7 +305,7 @@ export const PlayerProvider = ({ children }) => {
   const recommendationEventSequenceRef = useRef(0)
   const recordedEventKeysRef = useRef(new Set())
   const shufflePlayedIdsRef = useRef(new Set())
-  const recentlySeekedRef = useRef(false)
+  const recentlySeekedRef = useRef(null)
   const handoffPreparationRef = useRef(null)
   const gaplessPreloadRef = useRef(null)
   const preloadAudioRef = useRef(null)
@@ -746,7 +750,10 @@ export const PlayerProvider = ({ children }) => {
       const generated = await requestUpNextQueue(sourceTrack, source, {
         signal,
         targetCount: UPCOMING_QUEUE_TARGET,
-        apiClient: axiosInstance
+        apiClient: axiosInstance,
+        events: recommendationEvents,
+        history: listenHistory,
+        likedSongs
       })
       if (signal.aborted || requestId !== recommendationRequestRef.current || accountId !== readLocalUserId()) {
         logAutumnQueueEngine('stale-response-rejected', { localGenerationId: requestId, reason: 'generation-or-account-changed' })
@@ -1212,7 +1219,7 @@ export const PlayerProvider = ({ children }) => {
     const requestedPosition = Number(value)
     if (!Number.isFinite(requestedPosition)) return
     const position = Math.max(0, Number.isFinite(duration) && duration > 0 ? Math.min(requestedPosition, duration) : requestedPosition)
-    recentlySeekedRef.current = true
+    recentlySeekedRef.current = position
     setProgress(position)
     engineSeekTo(position)
   }
@@ -1295,9 +1302,12 @@ export const PlayerProvider = ({ children }) => {
     return { ok: true }
   }
   const handleTimeUpdate = (position, actualDuration, track = currentTrack) => {
-    recentlySeekedRef.current = false
     setProgress(Number(position) || 0)
     if (Number(actualDuration) > 0) setDuration(Number(actualDuration))
+    if (recentlySeekedRef.current !== null) {
+      if (!hasResumedPlaybackAfterSeek(recentlySeekedRef.current, Number(position))) return
+      recentlySeekedRef.current = null
+    }
     const session = ensurePlaybackSession(track)
     if (session?.started && !session.progressRecorded && actualDuration > 0
       && position >= Math.min(30, actualDuration * 0.2)) {

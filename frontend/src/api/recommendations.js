@@ -12,6 +12,11 @@ export const UP_NEXT_SOURCES = Object.freeze([
 ])
 
 const firstText = (...values) => values.find((value) => typeof value === 'string' && value.trim())?.trim()
+const normalizeLanguage = (value) => String(value || '').trim().toLowerCase()
+const isVerifiedLanguage = (value) => {
+  const language = normalizeLanguage(value)
+  return Boolean(language && !['unknown', 'various', 'null', 'undefined', 'multi'].includes(language))
+}
 
 const toArtistText = (value) => {
   if (typeof value === 'string') return value
@@ -68,7 +73,7 @@ export const normalizeUpNextSong = (song = {}) => {
 export const requestUpNextQueue = async (
   seedSong,
   source,
-  { signal, targetCount = 50, apiClient } = {}
+  { signal, targetCount = 50, apiClient, events = [], history = [], likedSongs = [] } = {}
 ) => {
   const normalizedSeed = normalizeUpNextSong(seedSong)
   if (!normalizedSeed.id || !normalizedSeed.title || !normalizedSeed.artist) {
@@ -97,7 +102,10 @@ export const requestUpNextQueue = async (
   const response = await apiClient.post('/recommendations/up-next', {
     seedSong: requestSeed,
     source,
-    targetCount
+    targetCount,
+    events: Array.isArray(events) ? events.slice(0, 50) : [],
+    history: Array.isArray(history) ? history.slice(0, 200) : [],
+    likedSongs: Array.isArray(likedSongs) ? likedSongs.slice(0, 200) : []
   }, { signal })
   const body = response.data
   const data = body?.data
@@ -120,18 +128,57 @@ export const requestUpNextQueue = async (
     throw new Error('The selected seed song is not first in the UP NEXT response.')
   }
 
-  const songs = [{ ...normalizedSeed, ...responseSeed }]
+  const responseSeedLanguage = normalizeLanguage(responseSeed.language)
+  const diagnosticSeedLanguage = normalizeLanguage(data.diagnostics?.seedLanguage)
+  if (
+    isVerifiedLanguage(responseSeedLanguage)
+    && isVerifiedLanguage(diagnosticSeedLanguage)
+    && responseSeedLanguage !== diagnosticSeedLanguage
+  ) {
+    throw new Error('The UP NEXT response contains contradictory seed language metadata.')
+  }
+  const reportedSeedLanguage = isVerifiedLanguage(diagnosticSeedLanguage)
+    ? diagnosticSeedLanguage
+    : responseSeedLanguage
+  const requestedSeedLanguage = normalizeLanguage(normalizedSeed.language)
+  if (
+    isVerifiedLanguage(requestedSeedLanguage)
+    && isVerifiedLanguage(reportedSeedLanguage)
+    && requestedSeedLanguage !== reportedSeedLanguage
+  ) {
+    throw new Error('The UP NEXT response seed language does not match the selected song.')
+  }
+  const seedLanguage = isVerifiedLanguage(diagnosticSeedLanguage)
+    ? diagnosticSeedLanguage
+    : isVerifiedLanguage(responseSeedLanguage)
+      ? responseSeedLanguage
+      : isVerifiedLanguage(requestedSeedLanguage) ? requestedSeedLanguage : ''
+  const songs = [{
+    ...normalizedSeed,
+    ...responseSeed,
+    ...(seedLanguage ? { language: seedLanguage } : {})
+  }]
   const seenIds = new Set([normalizedSeed.id])
   let rejectedCount = 0
 
   for (const rawSong of data.songs.slice(1)) {
     const song = normalizeUpNextSong(rawSong)
-    if (!song.id || !song.title || !song.artist || seenIds.has(song.id) || songs.length >= targetCount) {
+    const language = normalizeLanguage(song.language)
+    if (
+      !song.id
+      || !song.title
+      || !song.artist
+      || seenIds.has(song.id)
+      || songs.length >= targetCount
+      || !isVerifiedLanguage(seedLanguage)
+      || !isVerifiedLanguage(language)
+      || language !== seedLanguage
+    ) {
       rejectedCount += 1
       continue
     }
     seenIds.add(song.id)
-    songs.push(song)
+    songs.push({ ...song, language })
   }
 
   return {
@@ -139,6 +186,7 @@ export const requestUpNextQueue = async (
     requestId: typeof data.requestId === 'string' ? data.requestId : null,
     version: typeof data.version === 'string' ? data.version : null,
     generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : null,
+    seedLanguage: seedLanguage || null,
     diagnostics: data.diagnostics && typeof data.diagnostics === 'object' ? data.diagnostics : null,
     httpStatus: response.status || 200,
     returnedSongCount: data.songs.length,
