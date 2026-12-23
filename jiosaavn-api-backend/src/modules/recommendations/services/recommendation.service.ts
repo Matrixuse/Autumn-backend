@@ -1062,7 +1062,15 @@ export class RecommendationService {
 
     // Intelligent Adaptive Mode (50 songs total: seed track at index 0 + 49 recommended)
     const snapshotResult = await this.getSongMixesSnapshot(userId, events, history, likedSongs, true)
-    const recommendedSongs = (snapshotResult.songs ?? []).filter((s) => getTrackIdentifier(s) !== seedId)
+    const seedLang = ((seedDescriptor as any).language as string)?.toLowerCase().trim()
+    const recommendedSongs = (snapshotResult.songs ?? []).filter((s) => {
+      if (getTrackIdentifier(s) === seedId) return false
+      if (seedLang) {
+        const sLang = ((s as any).language as string)?.toLowerCase().trim()
+        if (sLang && sLang !== seedLang) return false
+      }
+      return true
+    })
     const finalQueue = [seedDescriptor, ...recommendedSongs].slice(0, targetCount)
 
     return {
